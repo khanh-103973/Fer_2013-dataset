@@ -1,0 +1,213 @@
+"""Export reproducible FER metrics and figures for a coursework report.
+
+Use validation while choosing settings; use test only for the final comparison.
+Lighting conditions are synthetic stress tests, not real-world guarantees.
+"""
+
+import argparse
+import csv
+import hashlib
+import io
+import json
+from pathlib import Path
+
+import cv2
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+from src.dataset import build_transforms, scan_dataset_dir
+from src.model import get_emotion_classifier
+from src.preprocessing import apply_clahe_lab, dynamic_gamma_correction
+
+LABELS = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
+CONDITIONS = {
+    "clean": "Original image",
+    "dark": "Multiply pixel values by 0.45, before preprocessing",
+    "bright": "Multiply pixel values by 1.65 and clip, before preprocessing",
+    "shadow": "Multiply the left half by 0.35, before preprocessing",
+}
+
+
+def change_lighting(image, condition):
+    if condition not in CONDITIONS:
+        raise ValueError(f"Unknown condition: {condition}")
+    result = image.astype(np.float32)
+    if condition == "dark":
+        result *= 0.45
+    elif condition == "bright":
+        result *= 1.65
+    elif condition == "shadow":
+        result[:, : image.shape[1] // 2] *= 0.35
+    return np.clip(result, 0, 255).astype(np.uint8)
+
+
+class EvaluationDataset(Dataset):
+    def __init__(self, paths, labels, condition, img_size, use_clahe, use_gamma):
+        self.paths, self.labels = paths, labels
+        self.condition = condition
+        self.use_clahe, self.use_gamma = use_clahe, use_gamma
+        self.transform = build_transforms(img_size)[1]
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __getitem__(self, index):
+        image = cv2.imread(self.paths[index])
+        if image is None:
+            raise ValueError(f"Unreadable image: {self.paths[index]}")
+        image = change_lighting(image, self.condition)
+        if self.use_gamma:
+            image = dynamic_gamma_correction(image)
+        image = apply_clahe_lab(image) if self.use_clahe else cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        return self.transform(image=image)["image"], self.labels[index]
+
+
+def make_metrics(targets, predictions):
+    indices = list(range(len(LABELS)))
+    return {
+        "samples": len(targets),
+        "accuracy": float(accuracy_score(targets, predictions)),
+        "macro_f1": float(f1_score(targets, predictions, labels=indices, average="macro", zero_division=0)),
+        "per_class": classification_report(targets, predictions, labels=indices,
+                                            target_names=LABELS, output_dict=True, zero_division=0),
+        "confusion_matrix": confusion_matrix(targets, predictions, labels=indices).tolist(),
+    }
+
+
+def save_confusion(matrix, path, title):
+    matrix = np.asarray(matrix)
+    fig, ax = plt.subplots(figsize=(8, 7))
+    plot = ax.imshow(matrix, cmap="Blues")
+    fig.colorbar(plot, ax=ax, label="Images")
+    ax.set(xticks=range(7), yticks=range(7), xticklabels=LABELS, yticklabels=LABELS,
+           xlabel="Predicted class", ylabel="True class", title=title)
+    plt.setp(ax.get_xticklabels(), rotation=35, ha="right")
+    for row in range(7):
+        for col in range(7):
+            ax.text(col, row, str(matrix[row, col]), ha="center", va="center",
+                    color="white" if matrix[row, col] > matrix.max() / 2 else "black")
+    fig.tight_layout()
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def save_curves(history_path, output):
+    if not history_path.exists():
+        return
+    history = json.loads(history_path.read_text(encoding="utf-8"))
+    if not history:
+        return
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4))
+    epochs = [row["epoch"] for row in history]
+    for axis, suffix, title in zip(axes[:2], ["loss", "accuracy"], ["Loss", "Accuracy"]):
+        for split in ["train", "val"]:
+            axis.plot(epochs, [row[f"{split}_{suffix}"] for row in history], marker="o", label=split)
+        axis.set(xlabel="Epoch", ylabel=title, title=title)
+        axis.legend()
+    axes[2].plot(epochs, [row["val_macro_f1"] for row in history], marker="o")
+    axes[2].set(xlabel="Epoch", ylabel="Macro-F1", title="Validation macro-F1", ylim=(0, 1))
+    axes[1].set_ylim(0, 1)
+    for axis in axes:
+        axis.grid(alpha=0.2)
+    fig.tight_layout()
+    fig.savefig(output / "learning_curves.png", dpi=180)
+    plt.close(fig)
+    (output / "history_snapshot.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--weights", default="weights/best_emotion_model.pth")
+    parser.add_argument("--data_dir", default="data")
+    parser.add_argument("--split", choices=["val", "test"], default="val")
+    parser.add_argument("--conditions", nargs="+", choices=list(CONDITIONS), default=["clean"])
+    parser.add_argument("--output", required=True, help="New output directory (will not overwrite a report)")
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--num_workers", type=int, default=0)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--img_size", type=int, default=None)
+    parser.add_argument("--clahe", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--gamma", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--samples_per_class", type=int, default=0, help="0=all; >0=small smoke test only")
+    args = parser.parse_args()
+    if args.batch_size < 1 or args.samples_per_class < 0:
+        parser.error("Invalid batch size or samples_per_class")
+
+    weights = Path(args.weights)
+    config_path = weights.parent / "training_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    img_size = args.img_size if args.img_size is not None else config.get("img_size", 224)
+    use_clahe = args.clahe if args.clahe is not None else not config.get("no_clahe", False)
+    use_gamma = args.gamma if args.gamma is not None else config.get("use_gamma", False)
+    paths, labels = scan_dataset_dir(str(Path(args.data_dir) / args.split))
+    if not paths:
+        parser.error("No images found for the requested split")
+    if args.samples_per_class:
+        indices = []
+        rng = np.random.default_rng(42)
+        for label in range(7):
+            group = np.flatnonzero(np.asarray(labels) == label)
+            indices.extend(rng.permutation(group)[:args.samples_per_class].tolist())
+        paths, labels = [paths[i] for i in indices], [labels[i] for i in indices]
+
+    # Load and hash identical bytes even if a training job replaces the checkpoint.
+    payload = weights.read_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
+    state = torch.load(io.BytesIO(payload), map_location="cpu", weights_only=True)
+    if "model_state_dict" in state:
+        state = state["model_state_dict"]
+    model = get_emotion_classifier(pretrained=False)
+    model.load_state_dict(state)
+    del payload, state
+    torch.set_num_threads(2)
+    device = torch.device(args.device)
+    model.to(device).eval()
+    output = Path(args.output)
+    output.mkdir(parents=True, exist_ok=False)
+
+    report = {
+        "checkpoint": str(weights.resolve()), "checkpoint_sha256": digest,
+        "split": args.split, "sampled_smoke_test": bool(args.samples_per_class),
+        "labels": LABELS, "preprocessing": {"img_size": img_size, "clahe": use_clahe, "gamma": use_gamma},
+        "conditions": {},
+    }
+    for condition in dict.fromkeys(args.conditions):
+        dataset = EvaluationDataset(paths, labels, condition, img_size, use_clahe, use_gamma)
+        loader = DataLoader(dataset, batch_size=args.batch_size, num_workers=args.num_workers, shuffle=False)
+        targets, predictions = [], []
+        with torch.inference_mode():
+            for images, batch_labels in loader:
+                predictions.extend(model(images.to(device)).argmax(dim=1).cpu().tolist())
+                targets.extend(batch_labels.tolist())
+        metrics = make_metrics(targets, predictions)
+        metrics["description"] = CONDITIONS[condition]
+        report["conditions"][condition] = metrics
+        title = f"{args.split} / {condition} / n={len(targets)}"
+        if args.samples_per_class:
+            title += " (smoke test only)"
+        save_confusion(metrics["confusion_matrix"], output / f"confusion_{condition}.png", title)
+        with (output / f"predictions_{condition}.csv").open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["image", "true_label", "predicted_label"])
+            writer.writerows((path, LABELS[t], LABELS[p]) for path, t, p in zip(paths, targets, predictions))
+        print(f"{condition}: n={len(targets)} accuracy={metrics['accuracy']:.4f} macro_f1={metrics['macro_f1']:.4f}", flush=True)
+
+    with (output / "per_class.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["condition", "class", "precision", "recall", "f1", "support"])
+        for condition, metrics in report["conditions"].items():
+            for name in LABELS:
+                row = metrics["per_class"][name]
+                writer.writerow([condition, name, row["precision"], row["recall"], row["f1-score"], row["support"]])
+    (output / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    save_curves(weights.parent / "training_history.json", output)
+    print(f"Report saved: {output.resolve()}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
