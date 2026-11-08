@@ -1,5 +1,8 @@
 import argparse
+from contextlib import ExitStack
+import json
 import os
+from pathlib import Path
 import time
 from typing import List, Tuple
 
@@ -12,6 +15,7 @@ import torch
 
 from src.model import get_emotion_classifier
 from src.preprocessing import apply_clahe_lab, dynamic_gamma_correction
+from src.prediction import FaceSmoother, clip_face_box, predict_probabilities
 
 EMOTION_LABELS: List[str] = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
 # Bảng màu hiển thị cho từng cảm xúc (BGR)
@@ -35,10 +39,18 @@ def draw_hud(frame: np.ndarray, fps: float, total_faces: int):
 
 def run_inference(
     source: str = "0",
-    weights_path: str = "weights/best_emotion_model.pth",
+    weights_path: str = "weights/resnet50_scratch/best_emotion_model.pth",
     device_str: str = "",
     use_gamma: bool = False,
     min_confidence: float = 0.6,
+    emotion_threshold: float = 0.45,
+    smoothing_alpha: float = 0.4,
+    tta: bool = False,
+    grayscale: bool = True,
+    use_clahe: bool = True,
+    img_size: int = 224,
+    allow_untrained: bool = False,
+    architecture: str = "resnet50",
 ):
     """Chạy quy trình phát hiện và nhận diện cảm xúc thời gian thực."""
     if not hasattr(mp, "solutions"):
@@ -49,16 +61,21 @@ def run_inference(
     device = torch.device(device_str if device_str else ("cuda" if torch.cuda.is_available() else "cpu"))
     print(f"[*] Thiết bị suy luận: {device}")
 
-    # Tải mô hình
-    pretrained = not os.path.exists(weights_path)
+    smoother = FaceSmoother(alpha=smoothing_alpha)
+    if not 0 <= emotion_threshold <= 1:
+        raise ValueError("emotion_threshold must be between 0 and 1")
+    has_weights = os.path.isfile(weights_path)
+    if not has_weights and not allow_untrained:
+        raise FileNotFoundError(f"Missing trained checkpoint: {weights_path}. Train first or supply --weights.")
     model = get_emotion_classifier(
         num_classes=7,
         dropout_rate=0.4,
-        pretrained=pretrained,
-        checkpoint_path=weights_path if not pretrained else None,
+        pretrained=False,
+        checkpoint_path=weights_path if has_weights else None,
         device=device,
+        architecture=architecture,
     )
-    if pretrained:
+    if not has_weights:
         print(f"[!] Lưu ý: Chưa tìm thấy '{weights_path}'. Đang chạy ở chế độ kiểm thử với trọng số khởi tạo.")
 
     model.to(device)
@@ -66,7 +83,7 @@ def run_inference(
 
     transform = A.Compose(
         [
-            A.Resize(224, 224),
+            A.Resize(img_size, img_size),
             A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
             ToTensorV2(),
         ]
@@ -77,6 +94,7 @@ def run_inference(
     cap = cv2.VideoCapture(int(source) if is_webcam else source)
 
     if not cap.isOpened():
+        cap.release()
         print(f"[!] Lỗi: Không thể mở nguồn cấp dữ liệu: {source}")
         return
 
@@ -85,7 +103,11 @@ def run_inference(
 
     print("[*] Đang khởi chạy camera/video. Bấm 'q' trên cửa sổ hiển thị để thoát.")
 
-    with mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=min_confidence) as detector:
+    with ExitStack() as resources:
+        resources.callback(cv2.destroyAllWindows)
+        resources.callback(cap.release)
+        detector = resources.enter_context(
+            mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=min_confidence))
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
@@ -95,18 +117,12 @@ def run_inference(
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             results = detector.process(rgb_frame)
 
-            face_count = 0
+            boxes, probabilities = [], []
 
             if results.detections:
-                face_count = len(results.detections)
                 for detection in results.detections:
                     bbox = detection.location_data.relative_bounding_box
-                    x1 = max(0, int(bbox.xmin * w))
-                    y1 = max(0, int(bbox.ymin * h))
-                    box_w = int(bbox.width * w)
-                    box_h = int(bbox.height * h)
-                    x2 = min(w, x1 + box_w)
-                    y2 = min(h, y1 + box_h)
+                    x1, y1, x2, y2 = clip_face_box(bbox.xmin, bbox.ymin, bbox.width, bbox.height, w, h)
 
                     face_roi = frame[y1:y2, x1:x2]
                     if face_roi.size == 0 or face_roi.shape[0] < 10 or face_roi.shape[1] < 10:
@@ -114,66 +130,83 @@ def run_inference(
 
                     # 1. Cân bằng thích ứng ánh sáng
                     processed_face = face_roi
+                    # FER2013 training images are grayscale, stored as 3 channels.
+                    if grayscale:
+                        processed_face = cv2.cvtColor(cv2.cvtColor(processed_face, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
                     if use_gamma:
                         processed_face = dynamic_gamma_correction(processed_face)
-                    enhanced_face = apply_clahe_lab(processed_face)
+                    enhanced_face = (apply_clahe_lab(processed_face) if use_clahe
+                                     else cv2.cvtColor(processed_face, cv2.COLOR_BGR2RGB))
 
                     # 2. Tiền xử lý tensor
                     tensor = transform(image=enhanced_face)["image"].unsqueeze(0).to(device)
 
                     # 3. Dự đoán cảm xúc
-                    with torch.no_grad():
-                        logits = model(tensor)
-                        probs = torch.softmax(logits, dim=1).cpu().numpy()[0]
-                        pred_idx = int(np.argmax(probs))
-                        confidence = float(probs[pred_idx])
+                    probabilities.append(predict_probabilities(model, tensor, tta).cpu().numpy()[0])
+                    boxes.append((x1, y1, x2, y2))
 
-                    color = EMOTION_COLORS[pred_idx]
-                    label_text = f"{EMOTION_LABELS[pred_idx]}: {confidence * 100:.1f}%"
-
-                    # Vẽ bounding box và nhãn
-                    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-
-                    # Nền chữ để dễ nhìn
-                    (label_w, label_h), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-                    text_y = max(y1 - 10, label_h + 5)
-                    cv2.rectangle(
-                        frame, (x1, text_y - label_h - 4), (x1 + label_w + 6, text_y + 4), color, cv2.FILLED
-                    )
-                    cv2.putText(
-                        frame, label_text, (x1 + 3, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2
-                    )
+            smoothed = smoother.update(boxes, probabilities)
+            for (x1, y1, x2, y2), probs in zip(boxes, smoothed):
+                pred_idx = int(np.argmax(probs))
+                confidence = float(probs[pred_idx])
+                certain = has_weights and confidence >= emotion_threshold
+                color = EMOTION_COLORS[pred_idx] if certain else (160, 160, 160)
+                label_text = (f"{EMOTION_LABELS[pred_idx]}: {confidence * 100:.1f}%" if certain
+                              else ("Chua chac" if has_weights else "UNTRAINED DEMO"))
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                (label_w, label_h), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+                text_y = max(y1 - 10, label_h + 5)
+                cv2.rectangle(frame, (x1, text_y - label_h - 4),
+                              (x1 + label_w + 6, text_y + 4), color, cv2.FILLED)
+                cv2.putText(frame, label_text, (x1 + 3, text_y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
 
             # Tính FPS
             curr_time = time.time()
             fps = 1.0 / (curr_time - prev_time + 1e-6)
             prev_time = curr_time
 
-            draw_hud(frame, fps, face_count)
+            draw_hud(frame, fps, len(boxes))
             cv2.imshow("Facial Emotion Recognition (Real-Time Under Complex Light)", frame)
 
             key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
                 break
 
-    cap.release()
-    cv2.destroyAllWindows()
-
-
 def main():
     parser = argparse.ArgumentParser(description="Nhận diện cảm xúc khuôn mặt thời gian thực")
     parser.add_argument("--source", type=str, default="0", help="Nguồn: '0' (Webcam), file video hoặc ảnh")
-    parser.add_argument("--weights", type=str, default="weights/best_emotion_model.pth", help="Đường dẫn file .pth")
-    parser.add_argument("--use_gamma", action="store_true", help="Áp dụng thêm dynamic gamma correction")
+    parser.add_argument("--model", choices=["cnn", "resnet50"], default=None, help="Mặc định theo training_config.json")
+    parser.add_argument("--weights", type=str, default=None, help="Mặc định weights/<model>_scratch/best_emotion_model.pth")
+    parser.add_argument("--use_gamma", action=argparse.BooleanOptionalAction, default=None, help="Gamma; mặc định theo cấu hình train")
+    parser.add_argument("--clahe", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--img_size", type=int, default=None)
+    parser.add_argument("--grayscale", action=argparse.BooleanOptionalAction, default=True, help="Khớp ảnh xám FER2013")
+    parser.add_argument("--tta", action="store_true", help="Trung bình dự đoán ảnh gốc và ảnh lật; tăng thời gian xử lý")
+    parser.add_argument("--emotion_threshold", type=float, default=0.45, help="Dưới ngưỡng hiển thị Chua chac")
+    parser.add_argument("--smoothing_alpha", type=float, default=0.4, help="Trọng số khung mới (0,1]; 1=tắt làm mượt")
+    parser.add_argument("--allow_untrained", action="store_true", help="Chỉ demo camera khi chưa có trọng số")
     parser.add_argument("--min_confidence", type=float, default=0.6, help="Ngưỡng tin cậy nhận diện khuôn mặt")
     parser.add_argument("--device", type=str, default="", help="cuda hoặc cpu")
     args = parser.parse_args()
+    if args.weights is None:
+        args.weights = f"weights/{args.model or 'resnet50'}_scratch/best_emotion_model.pth"
+    config_path = Path(args.weights).parent / "training_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
 
     run_inference(
         source=args.source,
+        architecture=args.model or config.get("model", "resnet50"),
         weights_path=args.weights,
         device_str=args.device,
-        use_gamma=args.use_gamma,
+        use_gamma=args.use_gamma if args.use_gamma is not None else config.get("use_gamma", False),
+        use_clahe=args.clahe if args.clahe is not None else not config.get("no_clahe", False),
+        img_size=args.img_size if args.img_size is not None else config.get("img_size", 224),
+        grayscale=args.grayscale,
+        tta=args.tta,
+        emotion_threshold=args.emotion_threshold,
+        smoothing_alpha=args.smoothing_alpha,
+        allow_untrained=args.allow_untrained,
         min_confidence=args.min_confidence,
     )
 

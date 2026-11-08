@@ -5,20 +5,21 @@ __pycache__/
 *.pyc
 .env
 
-# Dataset
-data/
-
-# Model weights
-weights/
-*.pth
-*.pt
-
 # Logs
 logs/
 *.log
 
-# Training files
-training_history.json
-
-# Editor
+# VS Code
 .vscode/
+
+# Dataset (share via Kaggle / Google Drive, do not push 35k images to Git)
+data/
+
+# Model checkpoints (.pth files are large; share best weights via Drive/Release)
+*.pth
+*.pth.tmp
+weights/*
+!weights/*.json
+!weights/*/
+weights/*/*
+!weights/*/*.json

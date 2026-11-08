@@ -145,18 +145,26 @@ def save_checkpoint(contents, path):
     os.replace(temporary, path)
 
 
+def validate_scratch_resume(config, architecture):
+    if config.get("initialization") != "random":
+        raise ValueError("Checkpoint is not verified as trained from scratch. Start a new run; do not resume old pretrained runs.")
+    if config.get("model") != architecture:
+        raise ValueError("Checkpoint architecture does not match --model.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Huấn luyện mô hình nhận diện cảm xúc kháng biến động ánh sáng")
     parser.add_argument("--data_dir", type=str, default="data", help="Thư mục gốc chứa train/ và val/")
+    parser.add_argument("--model", choices=["cnn", "resnet50"], default="resnet50")
     parser.add_argument("--epochs", type=int, default=30, help="Số lượng epoch huấn luyện")
     parser.add_argument("--batch_size", type=int, default=32, help="Kích thước batch")
-    parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate khởi tạo")
+    parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate khởi tạo")
     parser.add_argument("--weight_decay", type=float, default=1e-2, help="Hệ số suy giảm trọng số AdamW")
     parser.add_argument("--img_size", type=int, default=224, help="Kích thước ảnh đầu vào")
     parser.add_argument("--loss_type", type=str, choices=["ce", "weighted_ce", "focal"], default="focal", help="Hàm mất mát")
     parser.add_argument("--no_clahe", action="store_true", help="Không sử dụng CLAHE tiền xử lý")
     parser.add_argument("--use_gamma", action="store_true", help="Kích hoạt dynamic gamma correction")
-    parser.add_argument("--weights_dir", type=str, default="weights", help="Thư mục lưu mô hình")
+    parser.add_argument("--weights_dir", type=str, default=None, help="Mặc định weights/<model>_scratch")
     parser.add_argument("--num_workers", type=int, default=0, help="Số worker nạp dữ liệu")
     parser.add_argument("--device", type=str, default="", help="cuda hoặc cpu")
     parser.add_argument("--seed", type=int, default=42)
@@ -168,6 +176,18 @@ def main():
 
     if args.batch_size < 2 or args.epochs < 1:
         parser.error("batch_size must be >= 2 and epochs must be >= 1")
+    args.initialization = "random"
+    if args.weights_dir is None:
+        args.weights_dir = str(Path(args.resume).parent) if args.resume else f"weights/{args.model}_scratch"
+    if args.resume:
+        if Path(args.resume).resolve().parent != Path(args.weights_dir).resolve():
+            parser.error("Resume into the original checkpoint directory so the best model remains available.")
+        saved_config_path = Path(args.resume).parent / "training_config.json"
+        saved_config = json.loads(saved_config_path.read_text(encoding="utf-8")) if saved_config_path.exists() else {}
+        validate_scratch_resume(saved_config, args.model)
+    elif any((Path(args.weights_dir) / name).exists() for name in
+             ("training_config.json", "best_emotion_model.pth", "training_checkpoint.pth")):
+        parser.error("Output directory contains a previous run. Use --resume or a new --weights_dir.")
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -231,7 +251,9 @@ def main():
         criterion = nn.CrossEntropyLoss()
         print("[*] Áp dụng chuẩn CrossEntropyLoss")
 
-    model = get_emotion_classifier(num_classes=7, dropout_rate=0.4, pretrained=not bool(args.resume)).to(device)
+    print(f"[*] Model: {args.model}; initialization: random (no ImageNet weights)", flush=True)
+    model = get_emotion_classifier(num_classes=7, dropout_rate=0.4, pretrained=False,
+                                   architecture=args.model).to(device)
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
     scaler = torch.amp.GradScaler("cuda") if device.type == "cuda" and not args.no_amp else None
@@ -245,6 +267,7 @@ def main():
     history = []
     if args.resume:
         checkpoint = torch.load(args.resume, map_location=device, weights_only=True)
+        validate_scratch_resume(checkpoint.get("config", {}), args.model)
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
@@ -283,7 +306,7 @@ def main():
         history.append({"epoch": epoch, "train_loss": train_loss, "train_accuracy": train_acc,
                         "val_loss": val_loss, "val_accuracy": val_acc, "val_macro_f1": val_f1,
                         "seconds": time.monotonic() - started})
-        save_checkpoint({"epoch": epoch, "model_state_dict": model.state_dict(),
+        save_checkpoint({"epoch": epoch, "config": vars(args), "model_state_dict": model.state_dict(),
                          "optimizer_state_dict": optimizer.state_dict(),
                          "scheduler_state_dict": scheduler.state_dict(),
                          "scaler_state_dict": scaler.state_dict() if scaler is not None else None,

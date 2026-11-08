@@ -23,6 +23,7 @@ from torch.utils.data import DataLoader, Dataset
 from src.dataset import build_transforms, scan_dataset_dir
 from src.model import get_emotion_classifier
 from src.preprocessing import apply_clahe_lab, dynamic_gamma_correction
+from src.prediction import predict_probabilities
 
 LABELS = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
 CONDITIONS = {
@@ -122,7 +123,8 @@ def save_curves(history_path, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", default="weights/best_emotion_model.pth")
+    parser.add_argument("--weights", default=None, help="Mặc định weights/<model>_scratch/best_emotion_model.pth")
+    parser.add_argument("--model", choices=["cnn", "resnet50"], default=None)
     parser.add_argument("--data_dir", default="data")
     parser.add_argument("--split", choices=["val", "test"], default="val")
     parser.add_argument("--conditions", nargs="+", choices=list(CONDITIONS), default=["clean"])
@@ -130,6 +132,7 @@ def main():
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--num_workers", type=int, default=0)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--tta", action="store_true", help="Average original and horizontal-flip probabilities")
     parser.add_argument("--img_size", type=int, default=None)
     parser.add_argument("--clahe", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--gamma", action=argparse.BooleanOptionalAction, default=None)
@@ -138,7 +141,7 @@ def main():
     if args.batch_size < 1 or args.samples_per_class < 0:
         parser.error("Invalid batch size or samples_per_class")
 
-    weights = Path(args.weights)
+    weights = Path(args.weights or f"weights/{args.model or 'resnet50'}_scratch/best_emotion_model.pth")
     config_path = weights.parent / "training_config.json"
     config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
     img_size = args.img_size if args.img_size is not None else config.get("img_size", 224)
@@ -161,7 +164,8 @@ def main():
     state = torch.load(io.BytesIO(payload), map_location="cpu", weights_only=True)
     if "model_state_dict" in state:
         state = state["model_state_dict"]
-    model = get_emotion_classifier(pretrained=False)
+    architecture = args.model or config.get("model", "resnet50")
+    model = get_emotion_classifier(pretrained=False, architecture=architecture)
     model.load_state_dict(state)
     del payload, state
     torch.set_num_threads(2)
@@ -172,8 +176,10 @@ def main():
 
     report = {
         "checkpoint": str(weights.resolve()), "checkpoint_sha256": digest,
+        "model": architecture, "initialization": config.get("initialization", "legacy/unspecified"),
         "split": args.split, "sampled_smoke_test": bool(args.samples_per_class),
         "labels": LABELS, "preprocessing": {"img_size": img_size, "clahe": use_clahe, "gamma": use_gamma},
+        "horizontal_flip_tta": args.tta,
         "conditions": {},
     }
     for condition in dict.fromkeys(args.conditions):
@@ -182,7 +188,7 @@ def main():
         targets, predictions = [], []
         with torch.inference_mode():
             for images, batch_labels in loader:
-                predictions.extend(model(images.to(device)).argmax(dim=1).cpu().tolist())
+                predictions.extend(predict_probabilities(model, images.to(device), args.tta).argmax(dim=1).cpu().tolist())
                 targets.extend(batch_labels.tolist())
         metrics = make_metrics(targets, predictions)
         metrics["description"] = CONDITIONS[condition]
