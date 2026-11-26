@@ -1,0 +1,71 @@
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendRoot = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(frontendRoot, "..");
+const sourceReportsDir = path.join(repoRoot, "reports");
+const targetReportsDir = path.join(frontendRoot, "public", "reports");
+
+mkdirSync(targetReportsDir, { recursive: true });
+
+// Clear old synced subdirectories cleanly while keeping manifest.json
+for (const item of readdirSync(targetReportsDir, { withFileTypes: true })) {
+  if (item.isDirectory()) {
+    rmSync(path.join(targetReportsDir, item.name), { recursive: true, force: true });
+  }
+}
+
+const manifest = {
+  generatedAt: new Date().toISOString(),
+  reports: [],
+};
+
+if (existsSync(sourceReportsDir)) {
+  const dirs = readdirSync(sourceReportsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const dir of dirs) {
+    const srcFolder = path.join(sourceReportsDir, dir.name);
+    const metricsSrc = path.join(srcFolder, "metrics.json");
+    if (!existsSync(metricsSrc)) continue;
+
+    const destFolder = path.join(targetReportsDir, dir.name);
+    mkdirSync(destFolder, { recursive: true });
+    copyFileSync(metricsSrc, path.join(destFolder, "metrics.json"));
+
+    const entry = {
+      id: dir.name,
+      title: dir.name,
+      metricsPath: `/reports/${dir.name}/metrics.json`,
+    };
+
+    const optionalFiles = [
+      ["per_class.csv", "perClassCsvPath"],
+      ["history_snapshot.json", "historySnapshotPath"],
+      ["learning_curves.png", "learningCurvesPath"],
+    ];
+
+    for (const [filename, key] of optionalFiles) {
+      const candidate = path.join(srcFolder, filename);
+      if (existsSync(candidate)) {
+        copyFileSync(candidate, path.join(destFolder, filename));
+        entry[key] = `/reports/${dir.name}/${filename}`;
+      }
+    }
+
+    manifest.reports.push(entry);
+  }
+}
+
+writeFileSync(
+  path.join(targetReportsDir, "manifest.json"),
+  JSON.stringify(manifest, null, 2) + "\n",
+  "utf-8"
+);
+
+console.log(
+  `[sync-reports] Synced ${manifest.reports.length} report(s) from ${sourceReportsDir} -> ${targetReportsDir}`
+);

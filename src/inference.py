@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import time
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import albumentations as A
 from albumentations.pytorch import ToTensorV2
@@ -28,6 +28,79 @@ EMOTION_COLORS: List[Tuple[int, int, int]] = [
     (255, 0, 0),      # Sad: Xanh dương
     (0, 255, 255),    # Surprise: Vàng
 ]
+
+
+def build_inference_transform(img_size: int = 224) -> A.Compose:
+    """Tạo pipeline resize và chuẩn hóa tensor khớp tập đánh giá."""
+    return A.Compose(
+        [
+            A.Resize(img_size, img_size),
+            A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+            ToTensorV2(),
+        ]
+    )
+
+
+def preprocess_face_roi(
+    face_roi: np.ndarray,
+    grayscale: bool = True,
+    use_gamma: bool = False,
+    use_clahe: bool = True,
+) -> np.ndarray:
+    """Chuẩn hóa vùng khuôn mặt BGR theo cấu hình grayscale, Dynamic Gamma và CLAHE."""
+    processed_face = face_roi
+    # FER2013 training images are grayscale, stored as 3 channels.
+    if grayscale:
+        processed_face = cv2.cvtColor(
+            cv2.cvtColor(processed_face, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR
+        )
+    if use_gamma:
+        processed_face = dynamic_gamma_correction(processed_face)
+    if use_clahe:
+        return apply_clahe_lab(processed_face)
+    return cv2.cvtColor(processed_face, cv2.COLOR_BGR2RGB)
+
+
+def predict_frame_detections(
+    frame: np.ndarray,
+    detector,
+    model,
+    transform: A.Compose,
+    device: torch.device,
+    smoother: Optional[FaceSmoother] = None,
+    tta: bool = False,
+    grayscale: bool = True,
+    use_gamma: bool = False,
+    use_clahe: bool = True,
+):
+    """Phát hiện khuôn mặt và suy luận xác suất 7 biểu cảm cho một khung hình BGR."""
+    h, w, _ = frame.shape
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    results = detector.process(rgb_frame)
+
+    boxes, probabilities = [], []
+    if results.detections:
+        for detection in results.detections:
+            bbox = detection.location_data.relative_bounding_box
+            x1, y1, x2, y2 = clip_face_box(
+                bbox.xmin, bbox.ymin, bbox.width, bbox.height, w, h
+            )
+            face_roi = frame[y1:y2, x1:x2]
+            if face_roi.size == 0 or face_roi.shape[0] < 10 or face_roi.shape[1] < 10:
+                continue
+
+            enhanced_face = preprocess_face_roi(
+                face_roi, grayscale=grayscale, use_gamma=use_gamma, use_clahe=use_clahe
+            )
+            tensor = transform(image=enhanced_face)["image"].unsqueeze(0).to(device)
+            probabilities.append(
+                predict_probabilities(model, tensor, tta).cpu().numpy()[0]
+            )
+            boxes.append((x1, y1, x2, y2))
+
+    if smoother is not None:
+        probabilities = smoother.update(boxes, probabilities)
+    return boxes, probabilities
 
 
 def draw_hud(frame: np.ndarray, fps: float, total_faces: int):
@@ -81,13 +154,7 @@ def run_inference(
     model.to(device)
     model.eval()
 
-    transform = A.Compose(
-        [
-            A.Resize(img_size, img_size),
-            A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-            ToTensorV2(),
-        ]
-    )
+    transform = build_inference_transform(img_size)
 
     # Khởi tạo nguồn video/ảnh/webcam
     is_webcam = source.isdigit()
@@ -113,39 +180,18 @@ def run_inference(
             if not ret:
                 break
 
-            h, w, _ = frame.shape
-            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = detector.process(rgb_frame)
-
-            boxes, probabilities = [], []
-
-            if results.detections:
-                for detection in results.detections:
-                    bbox = detection.location_data.relative_bounding_box
-                    x1, y1, x2, y2 = clip_face_box(bbox.xmin, bbox.ymin, bbox.width, bbox.height, w, h)
-
-                    face_roi = frame[y1:y2, x1:x2]
-                    if face_roi.size == 0 or face_roi.shape[0] < 10 or face_roi.shape[1] < 10:
-                        continue
-
-                    # 1. Cân bằng thích ứng ánh sáng
-                    processed_face = face_roi
-                    # FER2013 training images are grayscale, stored as 3 channels.
-                    if grayscale:
-                        processed_face = cv2.cvtColor(cv2.cvtColor(processed_face, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
-                    if use_gamma:
-                        processed_face = dynamic_gamma_correction(processed_face)
-                    enhanced_face = (apply_clahe_lab(processed_face) if use_clahe
-                                     else cv2.cvtColor(processed_face, cv2.COLOR_BGR2RGB))
-
-                    # 2. Tiền xử lý tensor
-                    tensor = transform(image=enhanced_face)["image"].unsqueeze(0).to(device)
-
-                    # 3. Dự đoán cảm xúc
-                    probabilities.append(predict_probabilities(model, tensor, tta).cpu().numpy()[0])
-                    boxes.append((x1, y1, x2, y2))
-
-            smoothed = smoother.update(boxes, probabilities)
+            boxes, smoothed = predict_frame_detections(
+                frame=frame,
+                detector=detector,
+                model=model,
+                transform=transform,
+                device=device,
+                smoother=smoother,
+                tta=tta,
+                grayscale=grayscale,
+                use_gamma=use_gamma,
+                use_clahe=use_clahe,
+            )
             for (x1, y1, x2, y2), probs in zip(boxes, smoothed):
                 pred_idx = int(np.argmax(probs))
                 confidence = float(probs[pred_idx])

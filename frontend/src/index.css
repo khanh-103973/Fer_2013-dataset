@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-lab-bg: #0B1220;
+  --color-lab-surface: #111C2E;
+  --color-lab-elevated: #17253B;
+  --color-lab-border: #253349;
+  --color-lab-text: #F1F5F9;
+  --color-lab-muted: #94A3B8;
+  --color-lab-accent: #2DD4BF;
+  --color-lab-sky: #38BDF8;
+  --color-lab-amber: #F59E0B;
+  --color-lab-danger: #EF4444;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #0B1220;
+    color: #F1F5F9;
+    font-family: var(--font-sans);
+  }
+
+  /* Clear keyboard focus ring across interactive controls */
+  :focus-visible {
+    outline: 2px solid #2DD4BF;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
