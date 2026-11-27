@@ -7,7 +7,7 @@ import cv2
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from src.preprocessing import dynamic_gamma_correction, preprocess_face
+from src.preprocessing import preprocess_face, resolve_preprocess_mode
 
 DEFAULT_EMOTION_MAP: Dict[str, int] = {
     "angry": 0,
@@ -86,11 +86,13 @@ class RobustEmotionDataset(Dataset):
         transform: Optional[A.Compose] = None,
         use_clahe: bool = True,
         use_gamma: bool = False,
+        preprocess_mode: Optional[str] = None,
     ):
         self.file_paths = file_paths
         self.labels = labels
         self.transform = transform
-        self.use_clahe = use_clahe
+        self.preprocess_mode = resolve_preprocess_mode(preprocess_mode, use_clahe=use_clahe)
+        self.use_clahe = self.preprocess_mode in {"lab_clahe", "hsv_clahe"}
         self.use_gamma = use_gamma
 
     def __len__(self) -> int:
@@ -102,13 +104,8 @@ class RobustEmotionDataset(Dataset):
         if bgr_img is None:
             raise FileNotFoundError(f"Không thể đọc file ảnh: {file_path}")
 
-        # Chuẩn hóa ánh sáng (CLAHE + Dynamic Gamma)
-        if self.use_clahe:
-            rgb_img = preprocess_face(bgr_img, use_gamma=self.use_gamma)
-        else:
-            if self.use_gamma:
-                bgr_img = dynamic_gamma_correction(bgr_img)
-            rgb_img = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
+        # Chuẩn hóa ánh sáng theo chế độ tiền xử lý (LAB CLAHE, HSV Histogram/CLAHE, RGB Histogram, hoặc RGB)
+        rgb_img = preprocess_face(bgr_img, use_gamma=self.use_gamma, mode=self.preprocess_mode)
 
         if self.transform is not None:
             transformed = self.transform(image=rgb_img)
@@ -174,6 +171,7 @@ def create_dataloader(
     use_gamma: bool = False,
     num_workers: int = 2,
     augmentation: str = "lighting",
+    preprocess_mode: Optional[str] = None,
 ) -> Optional[DataLoader]:
     """Tạo DataLoader hoàn chỉnh từ đường dẫn thư mục tập train hoặc val."""
     file_paths, labels = scan_dataset_dir(split_dir)
@@ -189,6 +187,7 @@ def create_dataloader(
         transform=tf,
         use_clahe=use_clahe,
         use_gamma=use_gamma,
+        preprocess_mode=preprocess_mode,
     )
 
     return DataLoader(

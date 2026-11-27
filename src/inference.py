@@ -14,7 +14,12 @@ import numpy as np
 import torch
 
 from src.model import get_emotion_classifier
-from src.preprocessing import apply_clahe_lab, dynamic_gamma_correction
+from src.preprocessing import (
+    PREPROCESS_MODES,
+    preprocess_face,
+    preprocess_mode_from_config,
+    resolve_preprocess_mode,
+)
 from src.prediction import FaceSmoother, clip_face_box, predict_probabilities
 
 EMOTION_LABELS: List[str] = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
@@ -46,19 +51,17 @@ def preprocess_face_roi(
     grayscale: bool = True,
     use_gamma: bool = False,
     use_clahe: bool = True,
+    preprocess_mode: Optional[str] = None,
 ) -> np.ndarray:
-    """Chuẩn hóa vùng khuôn mặt BGR theo cấu hình grayscale, Dynamic Gamma và CLAHE."""
+    """Chuẩn hóa vùng khuôn mặt BGR theo cấu hình grayscale, Dynamic Gamma và không gian màu (LAB/HSV/RGB)."""
     processed_face = face_roi
     # FER2013 training images are grayscale, stored as 3 channels.
     if grayscale:
         processed_face = cv2.cvtColor(
             cv2.cvtColor(processed_face, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR
         )
-    if use_gamma:
-        processed_face = dynamic_gamma_correction(processed_face)
-    if use_clahe:
-        return apply_clahe_lab(processed_face)
-    return cv2.cvtColor(processed_face, cv2.COLOR_BGR2RGB)
+    mode = resolve_preprocess_mode(preprocess_mode, use_clahe=use_clahe)
+    return preprocess_face(processed_face, use_gamma=use_gamma, mode=mode)
 
 
 def predict_frame_detections(
@@ -72,6 +75,7 @@ def predict_frame_detections(
     grayscale: bool = True,
     use_gamma: bool = False,
     use_clahe: bool = True,
+    preprocess_mode: Optional[str] = None,
 ):
     """Phát hiện khuôn mặt và suy luận xác suất 7 biểu cảm cho một khung hình BGR."""
     h, w, _ = frame.shape
@@ -90,7 +94,11 @@ def predict_frame_detections(
                 continue
 
             enhanced_face = preprocess_face_roi(
-                face_roi, grayscale=grayscale, use_gamma=use_gamma, use_clahe=use_clahe
+                face_roi,
+                grayscale=grayscale,
+                use_gamma=use_gamma,
+                use_clahe=use_clahe,
+                preprocess_mode=preprocess_mode,
             )
             tensor = transform(image=enhanced_face)["image"].unsqueeze(0).to(device)
             probabilities.append(
@@ -124,6 +132,7 @@ def run_inference(
     img_size: int = 224,
     allow_untrained: bool = False,
     architecture: str = "resnet50",
+    preprocess_mode: Optional[str] = None,
 ):
     """Chạy quy trình phát hiện và nhận diện cảm xúc thời gian thực."""
     if not hasattr(mp, "solutions"):
@@ -192,6 +201,7 @@ def run_inference(
                 grayscale=grayscale,
                 use_gamma=use_gamma,
                 use_clahe=use_clahe,
+                preprocess_mode=preprocess_mode,
             )
             for (x1, y1, x2, y2), probs in zip(boxes, smoothed):
                 pred_idx = int(np.argmax(probs))
@@ -227,6 +237,12 @@ def main():
     parser.add_argument("--weights", type=str, default=None, help="Mặc định weights/<model>_scratch/best_emotion_model.pth")
     parser.add_argument("--use_gamma", action=argparse.BooleanOptionalAction, default=None, help="Gamma; mặc định theo cấu hình train")
     parser.add_argument("--clahe", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument(
+        "--preprocess_mode",
+        choices=PREPROCESS_MODES,
+        default=None,
+        help="Chế độ xử lý ảnh: lab_clahe, hsv_hist, hsv_clahe, rgb_hist, rgb",
+    )
     parser.add_argument("--img_size", type=int, default=None)
     parser.add_argument("--grayscale", action=argparse.BooleanOptionalAction, default=True, help="Khớp ảnh xám FER2013")
     parser.add_argument("--tta", action="store_true", help="Trung bình dự đoán ảnh gốc và ảnh lật; tăng thời gian xử lý")
@@ -241,13 +257,15 @@ def main():
     config_path = Path(args.weights).parent / "training_config.json"
     config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
 
+    preprocess_mode = preprocess_mode_from_config(config, explicit_mode=args.preprocess_mode, explicit_clahe=args.clahe)
     run_inference(
         source=args.source,
         architecture=args.model or config.get("model", "resnet50"),
         weights_path=args.weights,
         device_str=args.device,
         use_gamma=args.use_gamma if args.use_gamma is not None else config.get("use_gamma", False),
-        use_clahe=args.clahe if args.clahe is not None else not config.get("no_clahe", False),
+        use_clahe=preprocess_mode in {"lab_clahe", "hsv_clahe"},
+        preprocess_mode=preprocess_mode,
         img_size=args.img_size if args.img_size is not None else config.get("img_size", 224),
         grayscale=args.grayscale,
         tta=args.tta,

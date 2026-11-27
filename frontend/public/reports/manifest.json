@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-26T17:05:46.932Z",
+  "generatedAt": "2026-11-27T08:19:05.143Z",
   "reports": [
     {
       "id": "test_cnn_baseline",
@@ -32,6 +32,14 @@
       "perClassCsvPath": "/reports/test_cnn_full/per_class.csv",
       "historySnapshotPath": "/reports/test_cnn_full/history_snapshot.json",
       "learningCurvesPath": "/reports/test_cnn_full/learning_curves.png"
+    },
+    {
+      "id": "test_cnn_hsv_hist_30ep",
+      "title": "test_cnn_hsv_hist_30ep",
+      "metricsPath": "/reports/test_cnn_hsv_hist_30ep/metrics.json",
+      "perClassCsvPath": "/reports/test_cnn_hsv_hist_30ep/per_class.csv",
+      "historySnapshotPath": "/reports/test_cnn_hsv_hist_30ep/history_snapshot.json",
+      "learningCurvesPath": "/reports/test_cnn_hsv_hist_30ep/learning_curves.png"
     },
     {
       "id": "test_resnet50_full",
@@ -80,6 +88,22 @@
       "perClassCsvPath": "/reports/val_cnn_full/per_class.csv",
       "historySnapshotPath": "/reports/val_cnn_full/history_snapshot.json",
       "learningCurvesPath": "/reports/val_cnn_full/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_hsv_hist_30ep",
+      "title": "val_cnn_hsv_hist_30ep",
+      "metricsPath": "/reports/val_cnn_hsv_hist_30ep/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_hsv_hist_30ep/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_hsv_hist_30ep/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_hsv_hist_30ep/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_hsv_hist_30ep_tta",
+      "title": "val_cnn_hsv_hist_30ep_tta",
+      "metricsPath": "/reports/val_cnn_hsv_hist_30ep_tta/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_hsv_hist_30ep_tta/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_hsv_hist_30ep_tta/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_hsv_hist_30ep_tta/learning_curves.png"
     },
     {
       "id": "val_cnn_tta",

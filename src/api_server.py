@@ -26,6 +26,7 @@ from src.inference import (
 )
 from src.model import get_emotion_classifier
 from src.prediction import FaceSmoother
+from src.preprocessing import preprocess_mode_from_config
 
 
 MODEL_DISPLAY_LABELS = {
@@ -97,6 +98,7 @@ class InferenceRegistry:
             cfg = self._configs.get(arch, {})
             available = path.is_file()
             sha = compute_sha256(path) if available else None
+            preprocess_mode = preprocess_mode_from_config(cfg)
             models_meta[arch] = {
                 "label": MODEL_DISPLAY_LABELS[arch],
                 "available": available,
@@ -105,7 +107,8 @@ class InferenceRegistry:
                 "sha256": sha,
                 "preprocessing": {
                     "img_size": int(cfg.get("img_size", 224)),
-                    "clahe": not bool(cfg.get("no_clahe", False)),
+                    "mode": preprocess_mode,
+                    "clahe": preprocess_mode in {"lab_clahe", "hsv_clahe"},
                     "gamma": bool(cfg.get("use_gamma", False)),
                     "grayscale": self.grayscale,
                 },
@@ -179,7 +182,8 @@ class InferenceRegistry:
             model, transform, cfg = self._get_model_and_transform(arch)
             detector = self._get_detector(min_confidence)
             smoother = self._get_smoother(f"{session_id}:{arch}", smoothing_alpha)
-            use_clahe = not bool(cfg.get("no_clahe", False))
+            preprocess_mode = preprocess_mode_from_config(cfg)
+            use_clahe = preprocess_mode in {"lab_clahe", "hsv_clahe"}
             use_gamma = bool(cfg.get("use_gamma", False))
 
             boxes, probabilities = predict_frame_detections(
@@ -193,6 +197,7 @@ class InferenceRegistry:
                 grayscale=self.grayscale,
                 use_gamma=use_gamma,
                 use_clahe=use_clahe,
+                preprocess_mode=preprocess_mode,
             )
 
         elapsed_ms = (time.perf_counter() - started) * 1000.0

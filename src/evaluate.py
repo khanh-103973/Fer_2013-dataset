@@ -22,7 +22,12 @@ from torch.utils.data import DataLoader, Dataset
 
 from src.dataset import build_transforms, scan_dataset_dir
 from src.model import get_emotion_classifier
-from src.preprocessing import apply_clahe_lab, dynamic_gamma_correction
+from src.preprocessing import (
+    PREPROCESS_MODES,
+    preprocess_face,
+    preprocess_mode_from_config,
+    resolve_preprocess_mode,
+)
 from src.prediction import predict_probabilities
 
 LABELS = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
@@ -48,10 +53,12 @@ def change_lighting(image, condition):
 
 
 class EvaluationDataset(Dataset):
-    def __init__(self, paths, labels, condition, img_size, use_clahe, use_gamma):
+    def __init__(self, paths, labels, condition, img_size, use_clahe, use_gamma, preprocess_mode=None):
         self.paths, self.labels = paths, labels
         self.condition = condition
-        self.use_clahe, self.use_gamma = use_clahe, use_gamma
+        self.preprocess_mode = resolve_preprocess_mode(preprocess_mode, use_clahe=use_clahe)
+        self.use_clahe = self.preprocess_mode in {"lab_clahe", "hsv_clahe"}
+        self.use_gamma = use_gamma
         self.transform = build_transforms(img_size)[1]
 
     def __len__(self):
@@ -62,9 +69,7 @@ class EvaluationDataset(Dataset):
         if image is None:
             raise ValueError(f"Unreadable image: {self.paths[index]}")
         image = change_lighting(image, self.condition)
-        if self.use_gamma:
-            image = dynamic_gamma_correction(image)
-        image = apply_clahe_lab(image) if self.use_clahe else cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        image = preprocess_face(image, use_gamma=self.use_gamma, mode=self.preprocess_mode)
         return self.transform(image=image)["image"], self.labels[index]
 
 
@@ -135,6 +140,12 @@ def main():
     parser.add_argument("--tta", action="store_true", help="Average original and horizontal-flip probabilities")
     parser.add_argument("--img_size", type=int, default=None)
     parser.add_argument("--clahe", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument(
+        "--preprocess_mode",
+        choices=PREPROCESS_MODES,
+        default=None,
+        help="Ghi đè chế độ xử lý ảnh: lab_clahe, hsv_hist, hsv_clahe, rgb_hist, rgb",
+    )
     parser.add_argument("--gamma", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--samples_per_class", type=int, default=0, help="0=all; >0=small smoke test only")
     args = parser.parse_args()
@@ -145,7 +156,8 @@ def main():
     config_path = weights.parent / "training_config.json"
     config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
     img_size = args.img_size if args.img_size is not None else config.get("img_size", 224)
-    use_clahe = args.clahe if args.clahe is not None else not config.get("no_clahe", False)
+    preprocess_mode = preprocess_mode_from_config(config, explicit_mode=args.preprocess_mode, explicit_clahe=args.clahe)
+    use_clahe = preprocess_mode in {"lab_clahe", "hsv_clahe"}
     use_gamma = args.gamma if args.gamma is not None else config.get("use_gamma", False)
     paths, labels = scan_dataset_dir(str(Path(args.data_dir) / args.split))
     if not paths:
@@ -178,12 +190,12 @@ def main():
         "checkpoint": str(weights.resolve()), "checkpoint_sha256": digest,
         "model": architecture, "initialization": config.get("initialization", "legacy/unspecified"),
         "split": args.split, "sampled_smoke_test": bool(args.samples_per_class),
-        "labels": LABELS, "preprocessing": {"img_size": img_size, "clahe": use_clahe, "gamma": use_gamma},
+        "labels": LABELS, "preprocessing": {"img_size": img_size, "mode": preprocess_mode, "clahe": use_clahe, "gamma": use_gamma},
         "horizontal_flip_tta": args.tta,
         "conditions": {},
     }
     for condition in dict.fromkeys(args.conditions):
-        dataset = EvaluationDataset(paths, labels, condition, img_size, use_clahe, use_gamma)
+        dataset = EvaluationDataset(paths, labels, condition, img_size, use_clahe, use_gamma, preprocess_mode=preprocess_mode)
         loader = DataLoader(dataset, batch_size=args.batch_size, num_workers=args.num_workers, shuffle=False)
         targets, predictions = [], []
         with torch.inference_mode():

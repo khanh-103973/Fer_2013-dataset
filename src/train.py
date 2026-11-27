@@ -18,6 +18,7 @@ from tqdm import tqdm
 
 from src.dataset import create_dataloader, scan_dataset_dir
 from src.model import get_emotion_classifier
+from src.preprocessing import PREPROCESS_MODES, resolve_preprocess_mode
 
 
 class FocalLoss(nn.Module):
@@ -163,6 +164,12 @@ def main():
     parser.add_argument("--img_size", type=int, default=224, help="Kích thước ảnh đầu vào")
     parser.add_argument("--loss_type", type=str, choices=["ce", "weighted_ce", "focal"], default="focal", help="Hàm mất mát")
     parser.add_argument("--no_clahe", action="store_true", help="Không sử dụng CLAHE tiền xử lý")
+    parser.add_argument(
+        "--preprocess_mode",
+        choices=PREPROCESS_MODES,
+        default=None,
+        help="Chế độ xử lý ảnh: lab_clahe, hsv_hist, hsv_clahe, rgb_hist, rgb (mặc định theo --no_clahe)",
+    )
     parser.add_argument("--use_gamma", action="store_true", help="Kích hoạt dynamic gamma correction")
     parser.add_argument("--weights_dir", type=str, default=None, help="Mặc định weights/<model>_scratch")
     parser.add_argument("--num_workers", type=int, default=0, help="Số worker nạp dữ liệu")
@@ -203,6 +210,10 @@ def main():
     val_dir = os.path.join(args.data_dir, "val")
 
     use_clahe = not args.no_clahe
+    preprocess_mode = resolve_preprocess_mode(args.preprocess_mode, use_clahe=use_clahe)
+    args.preprocess_mode = preprocess_mode
+    use_clahe = preprocess_mode in {"lab_clahe", "hsv_clahe"}
+    print(f"[*] Chế độ tiền xử lý ảnh: {preprocess_mode} (gamma={args.use_gamma})")
 
     print(f"[*] Đang quét dữ liệu tại '{train_dir}' và '{val_dir}'...")
     train_paths, train_labels = scan_dataset_dir(train_dir)
@@ -228,6 +239,7 @@ def main():
         use_gamma=args.use_gamma,
         num_workers=args.num_workers,
         augmentation=args.augmentation,
+        preprocess_mode=preprocess_mode,
     )
     val_loader = create_dataloader(
         val_dir,
@@ -237,6 +249,7 @@ def main():
         use_clahe=use_clahe,
         use_gamma=args.use_gamma,
         num_workers=args.num_workers,
+        preprocess_mode=preprocess_mode,
     )
 
     # Khởi tạo loss function
@@ -320,7 +333,7 @@ def main():
         test_loader = create_dataloader(
             os.path.join(args.data_dir, "test"), batch_size=args.batch_size, is_train=False,
             img_size=args.img_size, use_clahe=use_clahe, use_gamma=args.use_gamma,
-            num_workers=args.num_workers,
+            num_workers=args.num_workers, preprocess_mode=preprocess_mode,
         )
         if test_loader is not None:
             model.load_state_dict(torch.load(best_weights_path, map_location=device, weights_only=True))

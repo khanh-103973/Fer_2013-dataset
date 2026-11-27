@@ -24,7 +24,7 @@ fer_project/
 │   ├── benchmark_20261125_233558_256881.csv
 │   └── figures/
 ├── src/
-│   ├── preprocessing.py         # CLAHE (kênh L trong LAB) & Dynamic Gamma Correction
+│   ├── preprocessing.py         # Tiền xử lý: LAB CLAHE, HSV Histogram/CLAHE, RGB Histogram, Dynamic Gamma
 │   ├── dataset.py               # Quét dữ liệu (tránh trùng thư mục số), Albumentations (basic/lighting)
 │   ├── model.py                 # EmotionCNN (4 khối tích chập) và ResNet-50 (weights=None)
 │   ├── train.py                 # Huấn luyện Focal Loss/CE, AdamW, CosineAnnealingLR, AMP, --resume
@@ -33,13 +33,14 @@ fer_project/
 │   ├── inference.py             # Demo OpenCV + MediaPipe 0.10.21 qua webcam/video
 │   ├── api_server.py            # HTTP JSON inference API cho giao diện FER Lab
 │   ├── benchmark.py             # Đo số tham số, kích thước checkpoint và độ trễ GPU (batch 1, FP32)
-│   └── plot_clahe.py            # Vẽ hình minh họa ảnh & histogram kênh L trước/sau CLAHE
-├── tests/                       # Bộ kiểm thử Python (19 bài test)
+│   └── plot_clahe.py            # Vẽ hình minh họa ảnh & histogram RGB / HSV / LAB
+├── tests/                       # Bộ kiểm thử Python (21 bài test)
 ├── weights/                     # Lưu training_config.json, training_history.json, test_metrics.json
-│   ├── cnn_baseline/            # CNN Baseline 30 epoch (không CLAHE, augmentation cơ bản)
-│   ├── cnn_clahe_only_30ep/     # CNN CLAHE-only 30 epoch (mặc định cho demo)
-│   ├── cnn_scratch/             # CNN Full 30 epoch (CLAHE + augmentation ánh sáng)
-│   └── resnet50_scratch/        # ResNet-50 Full 30 epoch (CLAHE + augmentation ánh sáng)
+│   ├── cnn_baseline/            # CNN Baseline 30 epoch (RGB gốc, augmentation cơ bản)
+│   ├── cnn_hsv_hist_30ep/       # CNN HSV Histogram 30 epoch (Histogram toàn cục kênh V)
+│   ├── cnn_clahe_only_30ep/     # CNN LAB CLAHE 30 epoch (CLAHE cục bộ kênh L — mặc định demo)
+│   ├── cnn_scratch/             # CNN Full 30 epoch (LAB CLAHE + augmentation ánh sáng)
+│   └── resnet50_scratch/        # ResNet-50 Full 30 epoch (LAB CLAHE + augmentation ánh sáng)
 ├── start-fer-lab.ps1            # Script khởi chạy trọn bộ FER Lab (đồng bộ báo cáo + API + Frontend)
 └── requirements.txt
 ```
@@ -97,7 +98,7 @@ Script tự động:
 ## 3. Chạy kiểm thử và build kiểm chứng
 
 ```powershell
-# Kiểm thử Python (19 bài test: API, chất lượng tiền xử lý/TTA/smoothing, mô hình scratch)
+# Kiểm thử Python (21 bài test: API, xử lý ảnh RGB/HSV/LAB, TTA/smoothing, mô hình scratch)
 .\venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # Kiểm thử Frontend (8 bài test) và build production
@@ -117,13 +118,16 @@ Các biến đổi mô phỏng được áp dụng **trước** tiền xử lý:
 
 | Cấu hình | `clean` | `dark` | `bright` | `shadow` |
 | :--- | :---: | :---: | :---: | :---: |
-| **CNN Baseline** (`weights/cnn_baseline`) | 57,12 / 53,91 | 49,74 / 45,34 | 45,53 / 42,56 | 46,92 / 46,33 |
-| **CNN CLAHE-only** (`weights/cnn_clahe_only_30ep`) | **57,23 / 54,51** | **52,97 / 47,84** | 39,31 / 37,95 | **52,13 / 48,88** |
+| **CNN Baseline (`rgb`)** (`weights/cnn_baseline`) | 57,12 / 53,91 | 49,74 / 45,34 | **45,53 / 42,56** | 46,92 / 46,33 |
+| **CNN HSV Histogram (`hsv_hist`)** (`weights/cnn_hsv_hist_30ep`) | **58,12 / 55,97** | **58,21 / 56,06** | 42,85 / 39,29 | 48,48 / 46,28 |
+| **CNN LAB CLAHE (`lab_clahe`)** (`weights/cnn_clahe_only_30ep`) | 57,23 / 54,51 | 52,97 / 47,84 | 39,31 / 37,95 | **52,13 / 48,88** |
 | **CNN Full** (`weights/cnn_scratch`) | 41,35 / 33,59 | 40,93 / 30,52 | 35,53 / 30,60 | 37,09 / 31,67 |
 | **ResNet-50 Full** (`weights/resnet50_scratch`) | 42,35 / 34,93 | 42,91 / 35,11 | 34,75 / 27,40 | 26,66 / 24,62 |
 
-- **Sau khi lọc 314 ảnh test trùng nguyên pixel với train/val** (`n = 3.275`): so với Baseline, CLAHE-only thay đổi Macro-F1 ở `clean` −0,42; `dark` **+1,45**; `bright` −4,69; `shadow` **+1,26** điểm phần trăm.
-- **Cơ sở chọn cấu hình demo trên tập Validation (`n = 3.589`)**: CNN CLAHE-only (tắt TTA) đạt trung bình Macro-F1 4 điều kiện cao nhất (**47,00%**), vượt Baseline ở `clean` (+0,91), `dark` (+3,20) và `shadow` (+5,33). Bật TTA trên CNN CLAHE-only làm giảm nhẹ Macro-F1 ở cả 3 điều kiện ánh sáng bất lợi trong khi tăng độ trễ GPU, nên TTA được đặt **tắt mặc định**.
+- **Sau khi lọc 314 ảnh test trùng nguyên pixel với train/val** (`n = 3.275`):
+  - **CNN HSV Histogram** so với Baseline: `clean` **+1,46** (`52,19%`), `dark` **+9,83** (`52,32%`), `bright` −3,28 (`36,35%`), `shadow` −0,88 (`42,82%`).
+  - **CNN LAB CLAHE** so với Baseline: `clean` −0,42 (`50,31%`), `dark` **+1,45** (`43,94%`), `bright` −4,69 (`34,94%`), `shadow` **+1,26** (`44,96%`).
+- **Tác động TTA trên Validation (`n = 3.589`)**: TTA tăng macro-F1 trên cả 4 điều kiện cho **CNN HSV Histogram** (TB `47,26%` → `48,04%`), **CNN Baseline** (`45,36%` → `46,27%`) và **ResNet-50 Full**; còn trên **CNN LAB CLAHE**, TTA giảm nhẹ ở 3 điều kiện sáng bất lợi (`47,00%` → `46,83%`).
 
 ### 4.2. Benchmark độ trễ suy luận GPU (RTX 3050 Laptop GPU, FP32, batch 1, 224×224)
 

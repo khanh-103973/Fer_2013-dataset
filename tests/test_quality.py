@@ -11,7 +11,15 @@ import torch
 from src.dataset import RobustEmotionDataset, scan_dataset_dir
 from src.evaluate import change_lighting, make_metrics
 from src.prediction import FaceSmoother, clip_face_box, predict_probabilities
-from src.preprocessing import dynamic_gamma_correction
+from src.preprocessing import (
+    PREPROCESS_MODES,
+    apply_hsv_clahe,
+    apply_hsv_hist_eq,
+    apply_rgb_hist_eq,
+    dynamic_gamma_correction,
+    preprocess_face,
+    preprocess_mode_from_config,
+)
 
 
 class QualityChecks(unittest.TestCase):
@@ -28,6 +36,53 @@ class QualityChecks(unittest.TestCase):
             cv2.imwrite(str(path), np.full((16, 16, 3), 40, np.uint8))
             dataset = RobustEmotionDataset([str(path)], [0], use_clahe=False, use_gamma=True)
             self.assertGreater(float(dataset[0][0].float().mean()), 40)
+
+    def test_hsv_and_rgb_histogram_modes_preserve_shape_and_expand_contrast(self):
+        # Gradient BGR image with low contrast and distinct color hue
+        ramp = np.linspace(30, 80, 32, dtype=np.uint8)
+        dark_color = np.stack([
+            np.tile(ramp, (32, 1)),               # B
+            np.tile(ramp + 20, (32, 1)),          # G
+            np.tile(ramp + 50, (32, 1)),          # R (warm skin-like tint)
+        ], axis=2)
+
+        hsv_eq = apply_hsv_hist_eq(dark_color)
+        hsv_clahe = apply_hsv_clahe(dark_color)
+        rgb_eq = apply_rgb_hist_eq(dark_color)
+
+        for out in (hsv_eq, hsv_clahe, rgb_eq):
+            self.assertEqual(out.shape, dark_color.shape)
+            self.assertEqual(out.dtype, np.uint8)
+            self.assertGreater(float(out.std()), float(dark_color.std()))
+
+        # HSV histogram equalization preserves hue on color images better than per-channel RGB equalization
+        orig_hue = cv2.cvtColor(dark_color, cv2.COLOR_BGR2HSV)[:, :, 0].astype(np.int16)
+        hsv_hue = cv2.cvtColor(hsv_eq, cv2.COLOR_RGB2HSV)[:, :, 0].astype(np.int16)
+        rgb_hue = cv2.cvtColor(rgb_eq, cv2.COLOR_RGB2HSV)[:, :, 0].astype(np.int16)
+        self.assertLessEqual(float(np.abs(hsv_hue - orig_hue).mean()), float(np.abs(rgb_hue - orig_hue).mean()))
+
+    def test_preprocess_modes_and_dataset_dispatch(self):
+        image = np.full((16, 16, 3), 60, np.uint8)
+        for mode in PREPROCESS_MODES:
+            out = preprocess_face(image, mode=mode)
+            self.assertEqual(out.shape, image.shape)
+            self.assertEqual(out.dtype, np.uint8)
+        with self.assertRaises(ValueError):
+            preprocess_face(image, mode="invalid_mode")
+
+        self.assertEqual(preprocess_mode_from_config({"no_clahe": True}), "rgb")
+        self.assertEqual(preprocess_mode_from_config({"no_clahe": False}), "lab_clahe")
+        self.assertEqual(preprocess_mode_from_config({"preprocess_mode": "hsv_hist"}), "hsv_hist")
+        self.assertEqual(preprocess_mode_from_config({"no_clahe": False}, explicit_mode="rgb_hist"), "rgb_hist")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.png"
+            gradient = np.tile(np.linspace(20, 70, 16, dtype=np.uint8), (16, 1))
+            cv2.imwrite(str(path), np.stack([gradient, gradient, gradient], axis=2))
+            ds_hsv = RobustEmotionDataset([str(path)], [0], preprocess_mode="hsv_hist")
+            ds_rgb = RobustEmotionDataset([str(path)], [0], preprocess_mode="rgb_hist")
+            self.assertGreater(float(ds_hsv[0][0].float().std()), float(gradient.std()))
+            self.assertGreater(float(ds_rgb[0][0].float().std()), float(gradient.std()))
 
     def test_numeric_fer_labels_and_named_copy(self):
         with tempfile.TemporaryDirectory() as directory:
