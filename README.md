@@ -1,208 +1,173 @@
-# Nhận Diện Cảm Xúc Khuôn Mặt Trong Điều Kiện Ánh Sáng Phức Tạp (FER Project)
+# Nhận Diện Cảm Xúc Khuôn Mặt Trong Điều Kiện Ánh Sáng Phức Tạp (FER Lab)
 
-Dự án khảo sát phân loại 7 biểu cảm khuôn mặt (**Angry, Disgust, Fear, Happy, Neutral, Sad, Surprise**) và ảnh hưởng của tiền xử lý, augmentation trong điều kiện ánh sáng thay đổi. Hiệu quả cần được xác nhận bằng kết quả validation/test và thử nghiệm webcam thực tế.
+Dự án môn Học sâu khảo sát bài toán phân loại 7 biểu cảm khuôn mặt (**Angry, Disgust, Fear, Happy, Neutral, Sad, Surprise**) trên tập **FER-2013**, đánh giá ảnh hưởng của tiền xử lý **CLAHE trên kênh sáng L (LAB)** và **tăng cường dữ liệu ánh sáng**, đồng thời so sánh đánh đổi giữa chất lượng dự đoán và tốc độ suy luận của **EmotionCNN** (CNN tự thiết kế) và **ResNet-50**.
 
-**Hướng triển khai hiện tại:** so sánh CNN tự thiết kế và ResNet-50, cả hai huấn luyện từ đầu với trọng số ngẫu nhiên. Các checkpoint cũ trong thư mục `weights/` gốc thuộc thử nghiệm transfer learning trước đây; không dùng chúng để báo cáo kết quả train từ đầu. Dữ liệu ảnh và trọng số pretrained là hai thành phần độc lập: dùng FER2013 không có nghĩa dùng mô hình đã train sẵn.
-
----
-
-## 1. Điểm nổi bật về mặt kỹ thuật
-
-- **Chuẩn hóa chiếu sáng thích ứng (Adaptive Illumination Normalization):**
-  - Chuyển đổi sang không gian màu **LAB** và áp dụng **CLAHE** trên kênh độ sáng *L* (*Luminance*), bảo toàn màu sắc tự nhiên và chi tiết biểu cảm của mắt/miệng.
-  - Tùy chọn **Dynamic Gamma Correction** tự động bù sáng dựa trên cường độ chiếu sáng trung bình của khuôn mặt.
-- **Data Augmentation mô phỏng nhiễu sáng:**
-  - Tích hợp `Albumentations` với các phép biến đổi: `RandomShadow`, `RandomBrightnessContrast`, `ColorJitter`, `CoarseDropout`.
-- **Mô hình học sâu mạnh mẽ:**
-  - **CNN tự thiết kế:** 4 khối, mỗi khối gồm 2 convolution + BatchNorm + ReLU và max pooling; global average pooling và tầng phân loại 7 lớp.
-  - **ResNet-50:** dùng kiến trúc có sẵn, khởi tạo ngẫu nhiên (`weights=None`), thay tầng phân loại để nhận diện 7 biểu cảm.
-  - Cả hai đều được huấn luyện từ đầu, không tải trọng số ImageNet. Chuẩn hóa ảnh bằng các hằng số mean/std không phải là nạp trọng số pretrained.
-  - Tích hợp **Focal Loss** và **Weighted Cross-Entropy** để hỗ trợ huấn luyện dữ liệu mất cân bằng (như lớp *Disgust* ít ảnh).
-- **Phát hiện khuôn mặt tốc độ cao:**
-  - Tích hợp **MediaPipe Face Detection**; FPS cần đo trên phần cứng và cấu hình demo thực tế.
+**Nguyên tắc thực nghiệm:** Cả hai kiến trúc đều khởi tạo trọng số ngẫu nhiên (`weights=None`, huấn luyện từ đầu, không nạp trọng số pretrained ImageNet). Chọn cấu hình dựa trên tập `val` và chỉ dùng tập `test` cho báo cáo cuối cùng. Các checkpoint cũ ở thư mục `weights/` gốc thuộc thử nghiệm transfer learning trước đây và được tách riêng khỏi kết quả huấn luyện từ đầu.
 
 ---
 
-## 2. Cấu trúc thư mục dự án
+## 1. Cấu trúc dự án
 
 ```text
 fer_project/
-│
-├── data/
-│   ├── train/                  # Ảnh tập huấn luyện phân chia theo thư mục nhãn
-│   │   ├── angry/
-│   │   ├── disgust/
-│   │   ├── fear/
-│   │   ├── happy/
-│   │   ├── neutral/
-│   │   ├── sad/
-│   │   └── surprise/
-│   └── val/                    # Ảnh tập kiểm thử/đánh giá
-│       ├── angry/
-│       └── ...
-│
+├── data/                        # Bộ ảnh FER-2013 (không push lên Git; chỉ cần khi train/evaluate)
+│   ├── train/                   # 28.709 ảnh (7 lớp)
+│   ├── val/                     # 3.589 ảnh (7 lớp)
+│   └── test/                    # 3.589 ảnh (7 lớp)
+├── frontend/                    # Giao diện web FER Lab (React + TypeScript + Vite)
+│   ├── scripts/sync-reports.mjs # Đồng bộ báo cáo từ reports/ sang frontend/public/reports/
+│   └── src/
+├── reports/                     # Báo cáo thực nghiệm, kiểm toán trùng lặp, benchmark GPU, biểu đồ
+│   ├── ket_qua_va_thao_luan.html
+│   ├── duplicate_audit.json
+│   ├── test_sans_cross_split_duplicates.csv
+│   ├── benchmark_20261125_233558_256881.csv
+│   └── figures/
 ├── src/
-│   ├── __init__.py
-│   ├── preprocessing.py        # CLAHE (kênh LAB) & Dynamic Gamma
-│   ├── dataset.py              # Data pipeline, RobustEmotionDataset & Albumentations
-│   ├── model.py                # CNN tự thiết kế và ResNet-50
-│   ├── train.py                # Pipeline huấn luyện, FocalLoss & CosineAnnealingLR
-│   └── inference.py            # Nhận diện webcam/video thời gian thực
-│
-├── weights/                    # Thư mục lưu checkpoint trọng số mô hình (.pth)
-├── requirements.txt            # Danh sách thư viện cần thiết
-└── README.md                   # Hướng dẫn sử dụng chi tiết
+│   ├── preprocessing.py         # CLAHE (kênh L trong LAB) & Dynamic Gamma Correction
+│   ├── dataset.py               # Quét dữ liệu (tránh trùng thư mục số), Albumentations (basic/lighting)
+│   ├── model.py                 # EmotionCNN (4 khối tích chập) và ResNet-50 (weights=None)
+│   ├── train.py                 # Huấn luyện Focal Loss/CE, AdamW, CosineAnnealingLR, AMP, --resume
+│   ├── evaluate.py              # Đánh giá 4 điều kiện (clean, dark, bright, shadow), TTA, xuất báo cáo
+│   ├── prediction.py            # Dự đoán softmax/TTA và làm mượt nhãn EMA theo từng khuôn mặt
+│   ├── inference.py             # Demo OpenCV + MediaPipe 0.10.21 qua webcam/video
+│   ├── api_server.py            # HTTP JSON inference API cho giao diện FER Lab
+│   ├── benchmark.py             # Đo số tham số, kích thước checkpoint và độ trễ GPU (batch 1, FP32)
+│   └── plot_clahe.py            # Vẽ hình minh họa ảnh & histogram kênh L trước/sau CLAHE
+├── tests/                       # Bộ kiểm thử Python (19 bài test)
+├── weights/                     # Lưu training_config.json, training_history.json, test_metrics.json
+│   ├── cnn_baseline/            # CNN Baseline 30 epoch (không CLAHE, augmentation cơ bản)
+│   ├── cnn_clahe_only_30ep/     # CNN CLAHE-only 30 epoch (mặc định cho demo)
+│   ├── cnn_scratch/             # CNN Full 30 epoch (CLAHE + augmentation ánh sáng)
+│   └── resnet50_scratch/        # ResNet-50 Full 30 epoch (CLAHE + augmentation ánh sáng)
+├── start-fer-lab.ps1            # Script khởi chạy trọn bộ FER Lab (đồng bộ báo cáo + API + Frontend)
+└── requirements.txt
 ```
 
 ---
 
-## 3. Cài đặt môi trường
+## 2. Khởi chạy nhanh từ một bản clone mới (Windows PowerShell)
 
-Sử dụng Python 3.11 (64-bit) cho môi trường này. Dự án dùng API MediaPipe legacy `mp.solutions`, được cố định ở `mediapipe==0.10.21`.
+> **Lưu ý khi clone về để chạy Demo và xem Kết quả:**
+> - **Không cần** tải bộ ảnh `data/` (35.887 ảnh) nếu chỉ chạy demo webcam/video và xem trang Kết quả.
+> - **Cần** đặt tệp trọng số `.pth` đã huấn luyện (tải từ **GitHub Release** hoặc thư mục Google Drive của nhóm, vì `*.pth` bị chặn trong `.gitignore`).
 
-```bash
-# Di chuyển vào thư mục dự án
-cd fer_project
+### Bước 1: Clone repo và cài đặt môi trường Python 3.11 + Frontend
+Yêu cầu **Python 3.11 (64-bit)** (bắt buộc cho `mediapipe==0.10.21` legacy `mp.solutions`) và **Node.js 18+**.
 
-# Tạo môi trường ảo
+```powershell
+git clone https://github.com/khanh-103973/Fer_2013-dataset.git
+cd Fer_2013-dataset
+
+# 1. Tạo và kích hoạt môi trường ảo Python 3.11
 py -3.11 -m venv venv
-
-# Kích hoạt môi trường ảo:
-# Trên Windows PowerShell:
 .\venv\Scripts\Activate.ps1
-# Trên Linux / macOS:
-source venv/bin/activate
 
-# Cài đặt các thư viện cần thiết
-python -m pip install -r requirements.txt
+# 2. Cài PyTorch hỗ trợ CUDA trước (nếu có GPU NVIDIA; bỏ qua nếu chạy CPU)
+.\venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+
+# 3. Cài thư viện Python
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 4. Cài thư viện Frontend
+npm --prefix frontend install
 ```
 
-> **Lưu ý với GPU (NVIDIA CUDA):**  
-> Để tận dụng GPU, vui lòng cài đặt phiên bản PyTorch hỗ trợ CUDA phù hợp theo hướng dẫn tại [pytorch.org](https://pytorch.org/). Ví dụ:
-> ```bash
-> pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-> ```
+### Bước 2: Đặt tệp trọng số đã huấn luyện (`.pth`)
+Các tệp `training_config.json` đi kèm đã có sẵn trong Git. Đặt tệp trọng số `.pth` tải từ Release/Drive vào đúng đường dẫn sau:
+
+| Mô hình | Đường dẫn đặt tệp `.pth` | Kích thước | Vai trò |
+| :--- | :--- | :---: | :--- |
+| **CNN CLAHE-only** *(mặc định)* | `weights/cnn_clahe_only_30ep/best_emotion_model.pth` | 4,63 MiB | Mặc định trên FER Lab Demo (chọn theo validation) |
+| **ResNet-50 Full** *(tùy chọn)* | `weights/resnet50_scratch/best_emotion_model.pth` | 94,01 MiB | Tùy chọn chuyển kiến trúc trên FER Lab Demo |
+
+*(Nếu chỉ có `weights/cnn_scratch/best_emotion_model.pth`, API sẽ tự động dùng làm fallback. Nếu chưa đặt `.pth`, giao diện vẫn mở được trang **Kết quả** và chế độ minh họa, nhưng suy luận thật sẽ trả `404 MISSING_CHECKPOINT`.)*
+
+### Bước 3: Khởi chạy FER Lab (Web Demo + Trang Kết quả)
+```powershell
+.\start-fer-lab.ps1
+```
+Script tự động:
+1. Đồng bộ báo cáo từ `reports/` sang `frontend/public/reports/` (`npm run sync-reports`).
+2. Khởi chạy API suy luận Python tại `http://127.0.0.1:8000` (ưu tiên GPU CUDA nếu có, mặc định nạp CNN CLAHE-only).
+3. Khởi chạy giao diện web tại `http://localhost:5173`. Bấm `Ctrl + C` trong PowerShell để dừng sạch cả frontend lẫn API.
 
 ---
 
-## 4. Chuẩn bị dữ liệu huấn luyện
+## 3. Chạy kiểm thử và build kiểm chứng
 
-Bạn có thể sử dụng các bộ dữ liệu FER phổ biến như **RAF-DB**, **AffectNet**, hoặc **FER-2013**.  
-Sắp xếp ảnh theo định dạng thư mục con:
+```powershell
+# Kiểm thử Python (19 bài test: API, chất lượng tiền xử lý/TTA/smoothing, mô hình scratch)
+.\venv\Scripts\python.exe -m unittest discover -s tests -v
 
-```text
-data/
-├── train/
-│   ├── angry/
-│   ├── disgust/
-│   ├── fear/
-│   ├── happy/
-│   ├── neutral/
-│   ├── sad/
-│   └── surprise/
-└── val/
-    ├── angry/
-    ├── ...
-    └── surprise/
+# Kiểm thử Frontend (8 bài test) và build production
+npm --prefix frontend test
+npm --prefix frontend run build
 ```
-
-Nhãn số FER2013 được đọc theo thứ tự: `0=angry`, `1=disgust`, `2=fear`, `3=happy`, `4=sad`, `5=surprise`, `6=neutral`. Nếu có cả thư mục số và thư mục tên của cùng lớp, chương trình chỉ đọc thư mục tên để tránh lặp dữ liệu.
 
 ---
 
-## 5. Huấn luyện mô hình (`src/train.py`)
+## 4. Tóm tắt kết quả thực nghiệm đã đo (30 epoch, train từ đầu)
 
-Sau khi chốt nguồn dữ liệu, dùng cùng dữ liệu và cấu hình để train hai mô hình **lần lượt**:
+Chi tiết đầy đủ nằm tại `reports/ket_qua_va_thao_luan.html`, `reports/test_sans_cross_split_duplicates.csv`, `reports/duplicate_audit.json` và `reports/benchmark_20261125_233558_256881.csv`.
 
-```bash
-python -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2
-python -m src.train --model resnet50 --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2
-```
+### 4.1. Đánh giá trên toàn bộ tập Test FER-2013 (`n = 3.589`, Accuracy / Macro-F1 %)
 
-Với RTX 3050 4 GB, dùng `--batch_size 16 --num_workers 2 --device cuda`. Mixed precision được bật mặc định trên CUDA. Hai lượt train lưu riêng tại `weights/cnn_scratch/` và `weights/resnet50_scratch/`. Mỗi epoch lưu mô hình tốt nhất, mô hình cuối, `training_history.json` và checkpoint chứa optimizer để tiếp tục lượt train từ đầu đã bị ngắt:
+Các biến đổi mô phỏng được áp dụng **trước** tiền xử lý: `dark` (×0,45), `bright` (×1,65 và cắt ở 255), `shadow` (nửa trái ×0,35).
 
-```powershell
-.\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --num_workers 2 --device cuda --resume weights/cnn_scratch/training_checkpoint.pth
-```
+| Cấu hình | `clean` | `dark` | `bright` | `shadow` |
+| :--- | :---: | :---: | :---: | :---: |
+| **CNN Baseline** (`weights/cnn_baseline`) | 57,12 / 53,91 | 49,74 / 45,34 | 45,53 / 42,56 | 46,92 / 46,33 |
+| **CNN CLAHE-only** (`weights/cnn_clahe_only_30ep`) | **57,23 / 54,51** | **52,97 / 47,84** | 39,31 / 37,95 | **52,13 / 48,88** |
+| **CNN Full** (`weights/cnn_scratch`) | 41,35 / 33,59 | 40,93 / 30,52 | 35,53 / 30,60 | 37,09 / 31,67 |
+| **ResNet-50 Full** (`weights/resnet50_scratch`) | 42,35 / 34,93 | 42,91 / 35,11 | 34,75 / 27,40 | 26,66 / 24,62 |
 
-Khi có `data/test/`, mô hình tốt nhất được đánh giá sau khi train xong; kết quả lưu trong `test_metrics.json` ở thư mục riêng của từng mô hình. Không tiếp tục checkpoint cũ có nguồn gốc pretrained trong thí nghiệm train từ đầu. Code sẽ từ chối ghi đè một lượt train đã có nếu chưa chỉ định `--resume`.
+- **Sau khi lọc 314 ảnh test trùng nguyên pixel với train/val** (`n = 3.275`): so với Baseline, CLAHE-only thay đổi Macro-F1 ở `clean` −0,42; `dark` **+1,45**; `bright` −4,69; `shadow` **+1,26** điểm phần trăm.
+- **Cơ sở chọn cấu hình demo trên tập Validation (`n = 3.589`)**: CNN CLAHE-only (tắt TTA) đạt trung bình Macro-F1 4 điều kiện cao nhất (**47,00%**), vượt Baseline ở `clean` (+0,91), `dark` (+3,20) và `shadow` (+5,33). Bật TTA trên CNN CLAHE-only làm giảm nhẹ Macro-F1 ở cả 3 điều kiện ánh sáng bất lợi trong khi tăng độ trễ GPU, nên TTA được đặt **tắt mặc định**.
 
-### Các tùy chọn cấu hình:
-- `--epochs`: Số lượng epoch (mặc định: `30`).
-- `--batch_size`: Kích thước batch (mặc định: `32`).
-- `--model`: `cnn` hoặc `resnet50` (mặc định `resnet50`); cả hai khởi tạo ngẫu nhiên.
-- `--lr`: Tốc độ học khởi tạo (mặc định: `0.001`). Cần điều chỉnh trên validation, không mặc định coi đây là giá trị tối ưu.
-- `--loss_type`: Hàm mất mát: `focal` (khuyến nghị cho dữ liệu lệch), `weighted_ce`, hoặc `ce`.
-- `--no_clahe`: Bỏ qua CLAHE nếu muốn so sánh baseline.
-- `--use_gamma`: Bật thêm Dynamic Gamma Correction trong pipeline.
-- `--weights_dir`: Thư mục lưu checkpoint, mặc định `weights/<model>_scratch/`. Trọng số tốt nhất có tên `best_emotion_model.pth`.
+### 4.2. Benchmark độ trễ suy luận GPU (RTX 3050 Laptop GPU, FP32, batch 1, 224×224)
+
+| Kiến trúc | Số tham số | Kích thước `.pth` | Độ trễ (TTA Tắt) | Độ trễ (TTA Bật) |
+| :--- | :---: | :---: | :---: | :---: |
+| **EmotionCNN** | 1.207.015 | 4,629 MiB | 2,592 ms/khuôn mặt | 4,282 ms/khuôn mặt |
+| **ResNet-50** | 24.561.735 | 94,009 MiB | 5,604 ms/khuôn mặt | 11,179 ms/khuôn mặt |
 
 ---
 
-## 6. Chạy thử nghiệm thời gian thực (`src/inference.py`)
+## 5. Lệnh tái lập huấn luyện, đánh giá, benchmark và demo CLI
 
-Mặc định webcam và đánh giá đọc `weights/resnet50_scratch/best_emotion_model.pth`; thêm `--model cnn` để chọn `weights/cnn_scratch/best_emotion_model.pth`. Nếu thiếu file, chương trình yêu cầu cung cấp trọng số. Chỉ dùng `--allow_untrained` để kiểm thử camera; chế độ này hiển thị `UNTRAINED DEMO`.
+### Chuẩn bị dữ liệu (chỉ cần khi huấn luyện hoặc đánh giá lại)
+Đặt bộ ảnh FER-2013 vào `data/train/`, `data/val/` và `data/test/` với 7 thư mục con (`angry`, `disgust`, `fear`, `happy`, `neutral`, `sad`, `surprise`). Nhãn số FER-2013 (`0..6`) được ánh xạ tự động và ưu tiên thư mục tên lớp khi có cả hai bản.
 
-Nếu gặp `AttributeError: module 'mediapipe' has no attribute 'solutions'`, kích hoạt `venv` Python 3.11 rồi chạy lại `python -m pip install -r requirements.txt` để cài phiên bản tương thích.
-
-### Chạy trực tiếp qua Webcam:
-```bash
-python -m src.inference --source 0 --weights weights/cnn_scratch/best_emotion_model.pth
-```
-
-### Chạy trên video có sẵn:
-```bash
-python -m src.inference --source path/to/video.mp4 --weights weights/resnet50_scratch/best_emotion_model.pth
-```
-
-### Tùy chọn bổ sung:
-- `--use_gamma`: Bật dynamic gamma correction khi camera hoạt động ở phòng quá tối hoặc bị ngược sáng mạnh.
-- `--min_confidence`: Ngưỡng độ tin cậy của thuật toán phát hiện khuôn mặt MediaPipe (mặc định: `0.6`).
-- `--device`: Chỉ định `cuda` hoặc `cpu`.
-
-### Demo FER2013 ổn định hơn
-
-Ảnh webcam được chuyển sang mức xám mặc định để khớp dữ liệu FER2013. Dùng `--no-grayscale` nếu mô hình được train trên ảnh màu. Kích thước ảnh, CLAHE và gamma được đọc từ `training_config.json` bên cạnh checkpoint, có thể ghi đè qua CLI.
-
+### Huấn luyện 4 cấu hình từ đầu (30 epoch, seed 42, RTX 3050)
 ```powershell
-.\venv\Scripts\python.exe -m src.inference --source 0 --weights weights/cnn_scratch/best_emotion_model.pth --emotion_threshold 0.45 --smoothing_alpha 0.4
+# 1. CNN Baseline (tắt CLAHE, augmentation cơ bản)
+.\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --no_clahe --augmentation basic --weights_dir weights/cnn_baseline
+
+# 2. CNN CLAHE-only (bật CLAHE, augmentation cơ bản)
+.\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --augmentation basic --weights_dir weights/cnn_clahe_only_30ep
+
+# 3. CNN Full (CLAHE + augmentation ánh sáng)
+.\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --weights_dir weights/cnn_scratch
+
+# 4. ResNet-50 Full (CLAHE + augmentation ánh sáng)
+.\venv\Scripts\python.exe -u -m src.train --model resnet50 --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --weights_dir weights/resnet50_scratch
 ```
+*(Nếu lượt train bị gián đoạn, thêm `--resume weights/<ten_thu_muc>/training_checkpoint.pth` để tiếp tục.)*
 
-- `--smoothing_alpha 0.4`: làm mượt xác suất theo khung mặt, giảm nhãn nhảy; `1` để tắt. Việc làm mượt có độ trễ và có thể ghép nhầm khi nhiều khuôn mặt giao nhau.
-- `--emotion_threshold 0.45`: hiện `Chua chac` khi điểm lớn nhất thấp hơn ngưỡng. Điểm softmax chưa được hiệu chỉnh, không phải xác suất dự đoán chắc chắn đúng.
-- `--tta`: lấy trung bình dự đoán ảnh gốc và ảnh lật ngang, cần hai lượt qua mô hình. Chỉ bật sau khi so sánh validation và FPS; không đảm bảo luôn tăng accuracy.
-- `--use_gamma`: bật sửa sáng gamma. Nên khớp cấu hình huấn luyện, không tự ý bật cho mọi checkpoint.
-
-## 7. Đánh giá chất lượng và thử nghiệm so sánh
-
-Công cụ đánh giá xuất accuracy, macro-F1, precision/recall/F1 từng lớp, confusion matrix, dự đoán từng ảnh và biểu đồ train. Báo cáo ghi mã SHA-256 của checkpoint để truy vết đúng phiên bản. Mỗi lần chạy cần một thư mục đầu ra mới.
-
-Khi đánh giá mô hình train từ đầu, luôn thêm `--weights weights/cnn_scratch/best_emotion_model.pth` hoặc `--weights weights/resnet50_scratch/best_emotion_model.pth` vào các lệnh dưới đây. Kiến trúc được đọc tự động từ `training_config.json`; nếu file cấu hình không đi kèm thì cần truyền `--model cnn` hoặc `--model resnet50`.
-
+### Đánh giá 4 điều kiện ánh sáng, Benchmark & Vẽ Histogram CLAHE
 ```powershell
-# Validation trong quá trình chọn cấu hình
-.\venv\Scripts\python.exe -m src.evaluate --split val --device cuda --output reports/val-original
-.\venv\Scripts\python.exe -m src.evaluate --split val --device cuda --tta --output reports/val-tta
+# Đánh giá trên tập test (ví dụ CNN CLAHE-only)
+.\venv\Scripts\python.exe -m src.evaluate --model cnn --weights weights/cnn_clahe_only_30ep/best_emotion_model.pth --split test --device cuda --conditions clean dark bright shadow --output reports/test_cnn_clahe_only_30ep
 
-# Stress test: thay đổi ánh sáng trước bước tiền xử lý
-.\venv\Scripts\python.exe -m src.evaluate --split val --device cuda --conditions clean dark bright shadow --output reports/val-lighting
+# Benchmark độ trễ phân loại trên GPU
+.\venv\Scripts\python.exe -m src.benchmark
 
-# Test cuối cùng, sau khi đã chốt cấu hình
-.\venv\Scripts\python.exe -m src.evaluate --split test --device cuda --output reports/final-test
+# Vẽ minh họa ảnh & histogram kênh L trước/sau CLAHE
+.\venv\Scripts\python.exe -m src.plot_clahe --image data/test/happy/32307.png
 ```
 
-Chỉ so sánh hai cấu hình khi dùng cùng checkpoint đã cố định và cùng tập ảnh. Chờ lượt train hoàn tất hoặc sao chép checkpoint cùng `training_config.json` sang thư mục riêng trước khi so sánh; checkpoint tốt nhất có thể được thay thế trong lúc train.
-
-Các điều kiện giả lập: `dark` nhân điểm ảnh với 0.45; `bright` nhân với 1.65 và cắt về [0,255]; `shadow` nhân nửa trái với 0.35. Kết quả này đo độ bền trên biến đổi tổng hợp, không thay thế kiểm thử webcam trong ánh sáng thực. `--samples_per_class 2` chỉ dùng kiểm tra nhanh công cụ, không dùng số liệu đó làm kết quả báo cáo.
-
-Để tách đóng góp của từng thành phần, các lượt train mới có thể dùng:
-
+### Demo trực tiếp bằng cửa sổ OpenCV (không cần Frontend)
 ```powershell
-# Baseline: flip cơ bản, không CLAHE
-.\venv\Scripts\python.exe -m src.train --epochs 30 --batch_size 16 --num_workers 2 --device cuda --augmentation basic --no_clahe --weights_dir weights/baseline
-# Chỉ thêm CLAHE
-.\venv\Scripts\python.exe -m src.train --epochs 30 --batch_size 16 --num_workers 2 --device cuda --augmentation basic --weights_dir weights/clahe
-# CLAHE + augmentation ánh sáng: cấu hình lượt train ban đầu
+.\venv\Scripts\python.exe -m src.inference --source 0 --weights weights/cnn_clahe_only_30ep/best_emotion_model.pth --emotion_threshold 0.45 --smoothing_alpha 0.4
 ```
-
-Giữ cùng seed, loss, số epoch và tập dữ liệu để so sánh. Không chạy thêm các lượt train này đồng thời với lượt hiện tại trên GPU 4 GB.

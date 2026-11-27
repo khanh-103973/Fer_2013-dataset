@@ -1,6 +1,10 @@
 import base64
 import tempfile
 import unittest
+import json
+import threading
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -9,10 +13,54 @@ import cv2
 import numpy as np
 import torch
 
-from src.api_server import InferenceRegistry, decode_base64_frame
+from src.api_server import (
+    InferenceRegistry,
+    create_handler,
+    decode_base64_frame,
+    resolve_default_cnn_weights,
+)
 
 
 class ApiServerChecks(unittest.TestCase):
+    def test_resolve_default_cnn_weights_prefers_clahe_only_with_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            clahe_only = root / "weights/cnn_clahe_only_30ep/best_emotion_model.pth"
+            scratch = root / "weights/cnn_scratch/best_emotion_model.pth"
+            self.assertEqual(resolve_default_cnn_weights(root), clahe_only)
+
+            scratch.parent.mkdir(parents=True)
+            scratch.write_bytes(b"scratch")
+            self.assertEqual(resolve_default_cnn_weights(root), scratch)
+
+            clahe_only.parent.mkdir(parents=True)
+            clahe_only.write_bytes(b"clahe-only")
+            self.assertEqual(resolve_default_cnn_weights(root), clahe_only)
+    def test_requests_recover_after_bad_image_and_missing_checkpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.pth"
+            registry = InferenceRegistry(missing, missing, torch.device("cpu"))
+            with ThreadingHTTPServer(("127.0.0.1", 0), create_handler(registry)) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    image = cv2.imencode(".png", np.zeros((32, 32, 3), np.uint8))[1]
+                    for value, status, code in [
+                        ("", 422, "INVALID_IMAGE"), ("%%%", 422, "INVALID_IMAGE"),
+                        ("dGV4dA==", 422, "INVALID_IMAGE"),
+                        (base64.b64encode(image).decode(), 404, "MISSING_CHECKPOINT"),
+                    ]:
+                        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                        try:
+                            conn.request("POST", "/api/predict", json.dumps({"image_base64": value}))
+                            response = conn.getresponse()
+                            self.assertEqual((response.status, json.load(response)["error"]), (status, code))
+                        finally:
+                            conn.close()
+                finally:
+                    server.shutdown()
+                    thread.join()
+
     def test_decode_base64_data_url(self):
         image = np.full((32, 32, 3), 120, dtype=np.uint8)
         ok, encoded = cv2.imencode(".jpg", image)

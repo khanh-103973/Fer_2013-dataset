@@ -80,6 +80,5 @@ def get_emotion_classifier(
         if isinstance(state_dict, dict) and "model_state_dict" in state_dict:
             state_dict = state_dict["model_state_dict"]
         backbone.load_state_dict(state_dict)
-        print(f"[Model] Đã tải thành công trọng số từ: {checkpoint_path}")
 
     return backbone

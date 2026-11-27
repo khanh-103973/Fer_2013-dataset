@@ -17,6 +17,7 @@ export type DemoLifecycleStatus =
   | "no_face_detected"
   | "uncertain"
   | "video_unreadable"
+  | "invalid_image"
   | "missing_checkpoint"
   | "service_disconnected";
 

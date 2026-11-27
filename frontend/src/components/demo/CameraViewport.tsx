@@ -83,6 +83,8 @@ function getStatusBadgeMeta(status: DemoLifecycleStatus): {
       return { tone: "red", label: "Không tìm thấy camera" };
     case "video_unreadable":
       return { tone: "red", label: "Video không đọc được" };
+    case "invalid_image":
+      return { tone: "red", label: "Khung hình không hợp lệ" };
     case "missing_checkpoint":
       return { tone: "red", label: "Thiếu checkpoint" };
     case "service_disconnected":
@@ -209,12 +211,11 @@ export function CameraViewport({
               {!cameraActive ? (
                 <button
                   type="button"
-                  onClick={onStartCamera}
-                  disabled={lifecycleStatus === "requesting_permission"}
+                  onClick={lifecycleStatus === "requesting_permission" ? onStopCamera : onStartCamera}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#2DD4BF] px-3.5 py-1.5 text-sm font-semibold text-[#0B1220] hover:bg-[#5EEAD4] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <Camera className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                  <span>Bật camera</span>
+                  <span>{lifecycleStatus === "requesting_permission" ? "Hủy mở camera" : "Bật camera"}</span>
                 </button>
               ) : (
                 <button
@@ -403,6 +404,7 @@ export function CameraViewport({
         {/* Corner warning overlay when checkpoint missing / loading while stream is visible */}
         {(cameraActive || (sourceTab === "video" && videoUrl)) &&
           (lifecycleStatus === "missing_checkpoint" ||
+            lifecycleStatus === "invalid_image" ||
             lifecycleStatus === "loading_model" ||
             lifecycleStatus === "service_disconnected") && (
             <div className="pointer-events-none absolute bottom-3 left-3 max-w-md rounded-lg border border-[#253349] bg-[#0B1220]/90 px-3 py-2 text-xs text-[#F1F5F9]">

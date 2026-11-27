@@ -1,0 +1,5 @@
+model,tta,gpu,batch_size,img_size,precision,iterations,checkpoint,parameters,checkpoint_MiB,mean_ms_per_face
+cnn,False,NVIDIA GeForce RTX 3050 Laptop GPU,1,224,FP32,100,weights\cnn_scratch\best_emotion_model.pth,1207015,4.629,2.592
+cnn,True,NVIDIA GeForce RTX 3050 Laptop GPU,1,224,FP32,100,weights\cnn_scratch\best_emotion_model.pth,1207015,4.629,4.282
+resnet50,False,NVIDIA GeForce RTX 3050 Laptop GPU,1,224,FP32,100,weights\resnet50_scratch\best_emotion_model.pth,24561735,94.009,5.604
+resnet50,True,NVIDIA GeForce RTX 3050 Laptop GPU,1,224,FP32,100,weights\resnet50_scratch\best_emotion_model.pth,24561735,94.009,11.179

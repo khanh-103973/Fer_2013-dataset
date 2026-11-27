@@ -30,7 +30,7 @@ interface DemoPageProps {
 
 export function DemoPage({ demoMode }: DemoPageProps) {
   const [sourceTab, setSourceTab] = useState<InputSourceTab>("webcam");
-  const [selectedModel, setSelectedModel] = useState<ModelArch>("resnet50");
+  const [selectedModel, setSelectedModel] = useState<ModelArch>("cnn");
   const [capabilities, setCapabilities] = useState<InferenceCapabilities | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
 
@@ -43,6 +43,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   // Webcam & Video state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraRequest = useRef(0);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -86,7 +87,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
             arch: "cnn",
             label: "CNN tự thiết kế",
             available: false,
-            weightsPath: "weights/cnn_scratch/best_emotion_model.pth",
+            weightsPath: "weights/cnn_clahe_only_30ep/best_emotion_model.pth",
             initialization: "random",
             sha256: null,
             preprocessing: { img_size: 224, clahe: true, gamma: false, grayscale: true },
@@ -126,15 +127,16 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   }, []);
 
   const stopCameraTracks = useCallback(() => {
+    cameraRequest.current += 1;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
-    if (videoRef.current && !videoUrl) {
+    if (videoRef.current?.srcObject) {
       videoRef.current.srcObject = null;
     }
     setCameraActive(false);
-  }, [videoUrl]);
+  }, []);
 
   // Check API health when not in demoMode
   useEffect(() => {
@@ -149,22 +151,31 @@ export function DemoPage({ demoMode }: DemoPageProps) {
       return;
     }
     const controller = new AbortController();
+    let disposed = false;
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
     setLoadingHealth(true);
     fetchInferenceHealth(controller.signal)
       .then((cap) => {
+        if (disposed) return;
         setCapabilities(cap);
         setLoadingHealth(false);
       })
       .catch(() => {
+        if (disposed) return;
         setCapabilities(null);
         setLoadingHealth(false);
-      });
-    return () => controller.abort();
+      }).finally(() => window.clearTimeout(timeout));
+    return () => {
+      disposed = true;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
   }, [demoMode]);
 
   // Cleanup camera & video blob URLs on unmount
   useEffect(() => {
     return () => {
+      cameraRequest.current += 1;
       cancelInFlightInference();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
@@ -201,6 +212,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   };
 
   const handleStartCamera = async () => {
+    const request = ++cameraRequest.current;
     cancelInFlightInference();
     setCameraErrorStatus("requesting_permission");
     setCameraStatusMessage("");
@@ -223,16 +235,29 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         audio: false,
       });
 
+      if (cameraRequest.current !== request) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       streamRef.current = stream;
+      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (cameraRequest.current !== request) return;
+        stopCameraTracks();
+        cancelInFlightInference();
+        setCameraErrorStatus("camera_not_found");
+        setCameraStatusMessage("Camera đã ngắt kết nối. Hãy kết nối lại và bấm Bật camera.");
+      }, { once: true });
       const video = videoRef.current;
       if (video) {
         video.srcObject = stream;
         await video.play();
       }
+      if (cameraRequest.current !== request) return;
       setCameraActive(true);
       setCameraErrorStatus(null);
       setCameraStatusMessage("");
     } catch (err) {
+      if (cameraRequest.current !== request) return;
       stopCameraTracks();
       const name = err instanceof DOMException ? err.name : "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
@@ -339,15 +364,20 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         timerId = window.setTimeout(tick, 120);
         return;
       }
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const imageDataUrl = canvas.toDataURL("image/jpeg", 0.85);
-
       const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 20000);
       abortControllerRef.current = controller;
       inFlightRef.current = true;
       const started = performance.now();
 
       try {
+        let imageDataUrl: string;
+        try {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          imageDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        } catch {
+          throw new Error("INVALID_IMAGE");
+        }
         const res = await predictSingleFrame(
           {
             imageDataUrl,
@@ -376,20 +406,24 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         });
       } catch (err) {
         if (cancelled) return;
-        if (err instanceof DOMException && err.name === "AbortError") {
-          return;
-        }
         const msg = err instanceof Error ? err.message : "";
         if (msg === "MISSING_CHECKPOINT") {
           setApiErrorStatus("missing_checkpoint");
           setApiErrorMessage("Thiếu tệp trọng số (.pth) cho mô hình đã chọn.");
+        } else if (msg === "INVALID_IMAGE") {
+          setApiErrorStatus("invalid_image");
+          setApiErrorMessage("Không đọc được khung hình. Hãy thử khung hình hoặc video khác.");
         } else {
           setApiErrorStatus("service_disconnected");
-          setApiErrorMessage("Mất kết nối tới dịch vụ suy luận Python.");
+          setApiErrorMessage(controller.signal.aborted ? "API chưa trả kết quả sau 20 giây." : "Yêu cầu suy luận thất bại. Kiểm tra dịch vụ Python.");
         }
         setInferenceResult(null);
+        setSelectedFaceId(null);
+        setMeasuredFps(null);
+        setMeasuredLatency(null);
       } finally {
-        inFlightRef.current = false;
+        window.clearTimeout(timeout);
+        if (abortControllerRef.current === controller) inFlightRef.current = false;
         if (!cancelled) {
           timerId = window.setTimeout(tick, 80);
         }

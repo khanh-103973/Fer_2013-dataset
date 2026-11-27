@@ -1,4 +1,125 @@
 {
-  "generatedAt": "2026-11-26T07:16:22.126Z",
-  "reports": []
+  "generatedAt": "2026-11-26T17:05:46.932Z",
+  "reports": [
+    {
+      "id": "test_cnn_baseline",
+      "title": "test_cnn_baseline",
+      "metricsPath": "/reports/test_cnn_baseline/metrics.json",
+      "perClassCsvPath": "/reports/test_cnn_baseline/per_class.csv",
+      "historySnapshotPath": "/reports/test_cnn_baseline/history_snapshot.json",
+      "learningCurvesPath": "/reports/test_cnn_baseline/learning_curves.png"
+    },
+    {
+      "id": "test_cnn_baseline_30ep",
+      "title": "test_cnn_baseline_30ep",
+      "metricsPath": "/reports/test_cnn_baseline_30ep/metrics.json",
+      "perClassCsvPath": "/reports/test_cnn_baseline_30ep/per_class.csv",
+      "historySnapshotPath": "/reports/test_cnn_baseline_30ep/history_snapshot.json",
+      "learningCurvesPath": "/reports/test_cnn_baseline_30ep/learning_curves.png"
+    },
+    {
+      "id": "test_cnn_clahe_only_30ep",
+      "title": "test_cnn_clahe_only_30ep",
+      "metricsPath": "/reports/test_cnn_clahe_only_30ep/metrics.json",
+      "perClassCsvPath": "/reports/test_cnn_clahe_only_30ep/per_class.csv",
+      "historySnapshotPath": "/reports/test_cnn_clahe_only_30ep/history_snapshot.json",
+      "learningCurvesPath": "/reports/test_cnn_clahe_only_30ep/learning_curves.png"
+    },
+    {
+      "id": "test_cnn_full",
+      "title": "test_cnn_full",
+      "metricsPath": "/reports/test_cnn_full/metrics.json",
+      "perClassCsvPath": "/reports/test_cnn_full/per_class.csv",
+      "historySnapshotPath": "/reports/test_cnn_full/history_snapshot.json",
+      "learningCurvesPath": "/reports/test_cnn_full/learning_curves.png"
+    },
+    {
+      "id": "test_resnet50_full",
+      "title": "test_resnet50_full",
+      "metricsPath": "/reports/test_resnet50_full/metrics.json",
+      "perClassCsvPath": "/reports/test_resnet50_full/per_class.csv",
+      "historySnapshotPath": "/reports/test_resnet50_full/history_snapshot.json",
+      "learningCurvesPath": "/reports/test_resnet50_full/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_baseline_30ep",
+      "title": "val_cnn_baseline_30ep",
+      "metricsPath": "/reports/val_cnn_baseline_30ep/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_baseline_30ep/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_baseline_30ep/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_baseline_30ep/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_baseline_30ep_tta",
+      "title": "val_cnn_baseline_30ep_tta",
+      "metricsPath": "/reports/val_cnn_baseline_30ep_tta/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_baseline_30ep_tta/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_baseline_30ep_tta/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_baseline_30ep_tta/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_clahe_only_30ep",
+      "title": "val_cnn_clahe_only_30ep",
+      "metricsPath": "/reports/val_cnn_clahe_only_30ep/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_clahe_only_30ep/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_clahe_only_30ep/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_clahe_only_30ep/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_clahe_only_30ep_tta",
+      "title": "val_cnn_clahe_only_30ep_tta",
+      "metricsPath": "/reports/val_cnn_clahe_only_30ep_tta/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_clahe_only_30ep_tta/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_clahe_only_30ep_tta/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_clahe_only_30ep_tta/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_full",
+      "title": "val_cnn_full",
+      "metricsPath": "/reports/val_cnn_full/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_full/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_full/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_full/learning_curves.png"
+    },
+    {
+      "id": "val_cnn_tta",
+      "title": "val_cnn_tta",
+      "metricsPath": "/reports/val_cnn_tta/metrics.json",
+      "perClassCsvPath": "/reports/val_cnn_tta/per_class.csv",
+      "historySnapshotPath": "/reports/val_cnn_tta/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_cnn_tta/learning_curves.png"
+    },
+    {
+      "id": "val_resnet50_full",
+      "title": "val_resnet50_full",
+      "metricsPath": "/reports/val_resnet50_full/metrics.json",
+      "perClassCsvPath": "/reports/val_resnet50_full/per_class.csv",
+      "historySnapshotPath": "/reports/val_resnet50_full/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_resnet50_full/learning_curves.png"
+    },
+    {
+      "id": "val_resnet50_tta",
+      "title": "val_resnet50_tta",
+      "metricsPath": "/reports/val_resnet50_tta/metrics.json",
+      "perClassCsvPath": "/reports/val_resnet50_tta/per_class.csv",
+      "historySnapshotPath": "/reports/val_resnet50_tta/history_snapshot.json",
+      "learningCurvesPath": "/reports/val_resnet50_tta/learning_curves.png"
+    },
+    {
+      "id": "validation-original",
+      "title": "validation-original",
+      "metricsPath": "/reports/validation-original/metrics.json",
+      "perClassCsvPath": "/reports/validation-original/per_class.csv",
+      "historySnapshotPath": "/reports/validation-original/history_snapshot.json",
+      "learningCurvesPath": "/reports/validation-original/learning_curves.png"
+    },
+    {
+      "id": "validation-tta",
+      "title": "validation-tta",
+      "metricsPath": "/reports/validation-tta/metrics.json",
+      "perClassCsvPath": "/reports/validation-tta/per_class.csv",
+      "historySnapshotPath": "/reports/validation-tta/history_snapshot.json",
+      "learningCurvesPath": "/reports/validation-tta/learning_curves.png"
+    }
+  ]
 }

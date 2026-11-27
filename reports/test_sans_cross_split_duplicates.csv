@@ -1,0 +1,17 @@
+run,condition,n,accuracy,macro_f1
+test_cnn_baseline_30ep,clean,3275,0.553588,0.507285
+test_cnn_baseline_30ep,dark,3275,0.481527,0.424863
+test_cnn_baseline_30ep,bright,3275,0.438168,0.396325
+test_cnn_baseline_30ep,shadow,3275,0.448550,0.436984
+test_cnn_clahe_only_30ep,clean,3275,0.553282,0.503062
+test_cnn_clahe_only_30ep,dark,3275,0.513588,0.439388
+test_cnn_clahe_only_30ep,bright,3275,0.377405,0.349378
+test_cnn_clahe_only_30ep,shadow,3275,0.501985,0.449607
+test_cnn_full,clean,3275,0.402748,0.327080
+test_cnn_full,dark,3275,0.400916,0.297987
+test_cnn_full,bright,3275,0.343511,0.298100
+test_cnn_full,shadow,3275,0.355725,0.287203
+test_resnet50_full,clean,3275,0.410992,0.331344
+test_resnet50_full,dark,3275,0.414962,0.329710
+test_resnet50_full,bright,3275,0.329160,0.257349
+test_resnet50_full,shadow,3275,0.245496,0.228390

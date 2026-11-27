@@ -33,6 +33,20 @@ MODEL_DISPLAY_LABELS = {
     "resnet50": "ResNet-50",
 }
 
+DEFAULT_CNN_WEIGHTS_CANDIDATES = (
+    Path("weights/cnn_clahe_only_30ep/best_emotion_model.pth"),
+    Path("weights/cnn_scratch/best_emotion_model.pth"),
+)
+
+
+def resolve_default_cnn_weights(root: Optional[Path] = None) -> Path:
+    """Prefer the validation-selected CNN CLAHE-only checkpoint; fall back to cnn_scratch."""
+    for candidate in DEFAULT_CNN_WEIGHTS_CANDIDATES:
+        resolved = (root / candidate) if root is not None else candidate
+        if resolved.is_file():
+            return resolved
+    return (root / DEFAULT_CNN_WEIGHTS_CANDIDATES[0]) if root is not None else DEFAULT_CNN_WEIGHTS_CANDIDATES[0]
+
 
 def compute_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -215,8 +229,12 @@ class InferenceRegistry:
 
 
 def decode_base64_frame(image_base64: str) -> np.ndarray:
+    if not isinstance(image_base64, str) or not image_base64.strip():
+        raise ValueError("Missing image data")
     payload = image_base64.split(",", 1)[1] if "," in image_base64 else image_base64
-    raw_bytes = base64.b64decode(payload)
+    raw_bytes = base64.b64decode(payload, validate=True)
+    if not raw_bytes:
+        raise ValueError("Empty image")
     arr = np.frombuffer(raw_bytes, dtype=np.uint8)
     frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if frame is None:
@@ -256,9 +274,18 @@ def create_handler(registry: InferenceRegistry):
                 return
             try:
                 content_len = int(self.headers.get("Content-Length", "0"))
+                if content_len <= 0:
+                    raise ValueError("Missing request body")
+                self.connection.settimeout(10)
                 raw_body = self.rfile.read(content_len)
                 req = json.loads(raw_body.decode("utf-8"))
-                frame = decode_base64_frame(req["image_base64"])
+                if not isinstance(req, dict):
+                    raise ValueError("Expected a JSON object")
+                try:
+                    frame = decode_base64_frame(req.get("image_base64"))
+                except (ValueError, cv2.error):
+                    self._send_json(422, {"error": "INVALID_IMAGE", "detail": "Cannot decode image"})
+                    return
                 result = registry.predict(
                     frame_bgr=frame,
                     arch=req.get("model", "resnet50"),
@@ -285,17 +312,22 @@ def main():
     parser = argparse.ArgumentParser(description="FER Lab local inference API server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--cnn_weights", default="weights/cnn_scratch/best_emotion_model.pth")
+    parser.add_argument(
+        "--cnn_weights",
+        default=None,
+        help="Mặc định ưu tiên weights/cnn_clahe_only_30ep/best_emotion_model.pth, fallback weights/cnn_scratch/best_emotion_model.pth",
+    )
     parser.add_argument("--resnet50_weights", default="weights/resnet50_scratch/best_emotion_model.pth")
     parser.add_argument("--device", default="")
     parser.add_argument("--grayscale", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
 
+    cnn_weights = Path(args.cnn_weights) if args.cnn_weights else resolve_default_cnn_weights()
     device = torch.device(
         args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu")
     )
     registry = InferenceRegistry(
-        cnn_weights=Path(args.cnn_weights),
+        cnn_weights=cnn_weights,
         resnet50_weights=Path(args.resnet50_weights),
         device=device,
         grayscale=args.grayscale,

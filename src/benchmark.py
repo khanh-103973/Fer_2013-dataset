@@ -1,0 +1,56 @@
+"""Measure single-face classification latency for the two scratch checkpoints."""
+
+import csv
+from datetime import datetime
+from pathlib import Path
+from time import perf_counter
+
+import torch
+
+from src.model import get_emotion_classifier
+from src.prediction import predict_probabilities
+
+
+@torch.inference_mode()
+def main():
+    if not torch.cuda.is_available():
+        raise SystemExit("CUDA is required for this GPU benchmark.")
+    torch.manual_seed(42)
+    gpu = torch.cuda.get_device_name()
+    image = torch.randn(1, 3, 224, 224, device="cuda")
+    rows = []
+    for name in ("cnn", "resnet50"):
+        weights = Path("weights") / f"{name}_scratch" / "best_emotion_model.pth"
+        state = torch.load(weights, map_location="cpu", weights_only=True)
+        model = get_emotion_classifier(pretrained=False, architecture=name)
+        model.load_state_dict(state.get("model_state_dict", state))
+        model.to("cuda").eval()
+        for tta in (False, True):
+            for _ in range(20):
+                predict_probabilities(model, image, tta)
+            torch.cuda.synchronize()
+            elapsed = 0.0
+            for _ in range(100):
+                start = perf_counter()
+                predict_probabilities(model, image, tta)
+                torch.cuda.synchronize()
+                elapsed += perf_counter() - start
+            row = dict(model=name, tta=tta, gpu=gpu, batch_size=1, img_size=224,
+                       precision="FP32", iterations=100, checkpoint=str(weights),
+                       parameters=sum(p.numel() for p in model.parameters()),
+                       checkpoint_MiB=round(weights.stat().st_size / 2**20, 3),
+                       mean_ms_per_face=round(elapsed * 1000 / 100, 3))
+            rows.append(row)
+            print(f"{name} TTA={tta}: {row['parameters']:,} parameters, "
+                  f"{row['checkpoint_MiB']} MiB, {row['mean_ms_per_face']} ms/face", flush=True)
+    output = Path("reports") / f"benchmark_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
+    output.parent.mkdir(exist_ok=True)
+    with output.open("x", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+    print(f"Report saved: {output.resolve()}")
+
+
+if __name__ == "__main__":
+    main()

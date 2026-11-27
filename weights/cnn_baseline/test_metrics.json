@@ -1,0 +1,7 @@
+{
+  "test_loss": 0.3924636990703823,
+  "test_accuracy": 0.5711897464474784,
+  "test_macro_f1": 0.5390569467551315,
+  "test_samples": 3589,
+  "best_val_accuracy": 0.5569796600724436
+}

@@ -132,7 +132,7 @@ def run_inference(
             "Use Python 3.11 and run: python -m pip install -r requirements.txt"
         )
     device = torch.device(device_str if device_str else ("cuda" if torch.cuda.is_available() else "cpu"))
-    print(f"[*] Thiết bị suy luận: {device}")
+    print(f"[*] Inference device: {device}")
 
     smoother = FaceSmoother(alpha=smoothing_alpha)
     if not 0 <= emotion_threshold <= 1:
@@ -149,7 +149,7 @@ def run_inference(
         architecture=architecture,
     )
     if not has_weights:
-        print(f"[!] Lưu ý: Chưa tìm thấy '{weights_path}'. Đang chạy ở chế độ kiểm thử với trọng số khởi tạo.")
+        print("[!] No trained weights. Running untrained camera preview.")
 
     model.to(device)
     model.eval()
@@ -162,13 +162,12 @@ def run_inference(
 
     if not cap.isOpened():
         cap.release()
-        print(f"[!] Lỗi: Không thể mở nguồn cấp dữ liệu: {source}")
-        return
+        raise RuntimeError("Cannot open camera or video. Check the device, permissions and source.")
 
     mp_face_detection = mp.solutions.face_detection
     prev_time = time.time()
 
-    print("[*] Đang khởi chạy camera/video. Bấm 'q' trên cửa sổ hiển thị để thoát.")
+    print("[*] Starting camera/video. Press q in the preview to exit.")
 
     with ExitStack() as resources:
         resources.callback(cv2.destroyAllWindows)
@@ -178,6 +177,8 @@ def run_inference(
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
+                if is_webcam:
+                    print("[!] Camera stopped delivering frames. Check the device or try again.")
                 break
 
             boxes, smoothed = predict_frame_detections(
@@ -258,4 +259,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (FileNotFoundError, RuntimeError, ValueError, cv2.error) as exc:
+        raise SystemExit(str(exc)) from None

@@ -1,0 +1,20 @@
+{
+  "data_dir": "data",
+  "model": "cnn",
+  "epochs": 30,
+  "batch_size": 16,
+  "lr": 0.001,
+  "weight_decay": 0.01,
+  "img_size": 224,
+  "loss_type": "focal",
+  "no_clahe": true,
+  "use_gamma": false,
+  "weights_dir": "weights/cnn_baseline",
+  "num_workers": 2,
+  "device": "cuda",
+  "seed": 42,
+  "resume": "weights/cnn_baseline/training_checkpoint.pth",
+  "no_amp": false,
+  "augmentation": "basic",
+  "initialization": "random"
+}

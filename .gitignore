@@ -13,7 +13,7 @@ logs/
 .vscode/
 
 # Dataset (share via Kaggle / Google Drive, do not push 35k images to Git)
-data/
+/data/
 
 # Model checkpoints (.pth files are large; share best weights via Drive/Release)
 *.pth
