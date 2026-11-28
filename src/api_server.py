@@ -26,7 +26,7 @@ from src.inference import (
     build_inference_transform,
     predict_frame_detections,
 )
-from src.logging_utils import configure_logging, get_logger, load_json_file
+from src.logging_utils import configure_logging, get_logger, load_json_file, resolve_torch_device
 from src.model import get_emotion_classifier
 from src.prediction import FaceSmoother
 from src.preprocessing import preprocess_mode_from_config
@@ -294,7 +294,7 @@ def decode_base64_frame(image_base64: str) -> np.ndarray:
         raise ValueError("Empty image")
     arr = np.frombuffer(raw_bytes, dtype=np.uint8)
     frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if frame is None:
+    if frame is None or frame.size == 0:
         raise ValueError("Invalid image payload")
     return frame
 
@@ -397,9 +397,7 @@ def main():
     args = parser.parse_args()
 
     cnn_weights = Path(args.cnn_weights) if args.cnn_weights else resolve_default_cnn_weights()
-    device = torch.device(
-        args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu")
-    )
+    device = resolve_torch_device(args.device, logger=logger)
     registry = InferenceRegistry(
         cnn_weights=cnn_weights,
         resnet50_weights=Path(args.resnet50_weights),

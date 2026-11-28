@@ -14,11 +14,12 @@ def predict_probabilities(model, images, tta=False):
 
 
 def clip_face_box(xmin, ymin, width, height, image_width, image_height):
-    """Clip both original endpoints; a clipped start must not move the end."""
-    return (max(0, min(image_width, int(xmin * image_width))),
-            max(0, min(image_height, int(ymin * image_height))),
-            max(0, min(image_width, int((xmin + width) * image_width))),
-            max(0, min(image_height, int((ymin + height) * image_height))))
+    """Clip both original endpoints; a clipped start must not move the end and x1 <= x2, y1 <= y2."""
+    x1 = max(0, min(image_width, int(xmin * image_width)))
+    y1 = max(0, min(image_height, int(ymin * image_height)))
+    x2 = max(x1, min(image_width, int((xmin + width) * image_width)))
+    y2 = max(y1, min(image_height, int((ymin + height) * image_height)))
+    return (x1, y1, x2, y2)
 
 
 def box_iou(a, b):

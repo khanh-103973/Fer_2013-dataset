@@ -22,6 +22,7 @@ from src.logging_utils import (
     get_logger,
     load_checkpoint_state_dict,
     load_json_file,
+    resolve_torch_device,
 )
 from src.model import get_emotion_classifier
 from src.preprocessing import PREPROCESS_MODES, resolve_preprocess_mode
@@ -283,7 +284,7 @@ def main() -> None:
 
     seed_everything(args.seed)
     os.makedirs(args.weights_dir, exist_ok=True)
-    device = torch.device(args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu"))
+    device = resolve_torch_device(args.device, logger=logger)
     logger.info("Using device: %s", device)
 
     train_dir = os.path.join(args.data_dir, "train")

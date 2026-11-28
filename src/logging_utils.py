@@ -66,3 +66,18 @@ def load_checkpoint_state_dict(
     if isinstance(state, dict) and "model_state_dict" in state:
         return state["model_state_dict"]
     return state
+
+
+def resolve_torch_device(
+    device_str: str = "",
+    logger: Optional[logging.Logger] = None,
+) -> torch.device:
+    """Resolve requested compute device and fall back safely to CPU if CUDA is unavailable."""
+    requested = (device_str or "").strip().lower()
+    if not requested:
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if requested.startswith("cuda") and not torch.cuda.is_available():
+        if logger is not None:
+            logger.warning("CUDA device '%s' requested but unavailable; falling back to CPU.", device_str)
+        return torch.device("cpu")
+    return torch.device(requested)

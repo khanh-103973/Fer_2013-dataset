@@ -12,7 +12,13 @@ import mediapipe as mp
 import numpy as np
 import torch
 
-from src.logging_utils import EMOTION_LABELS, configure_logging, get_logger, load_json_file
+from src.logging_utils import (
+    EMOTION_LABELS,
+    configure_logging,
+    get_logger,
+    load_json_file,
+    resolve_torch_device,
+)
 from src.model import get_emotion_classifier
 from src.prediction import FaceSmoother, clip_face_box, predict_probabilities
 from src.preprocessing import (
@@ -169,7 +175,7 @@ def run_inference(
             "MediaPipe legacy Solutions API is unavailable. "
             "Use Python 3.11 and run: python -m pip install -r requirements.txt"
         )
-    device = torch.device(device_str if device_str else ("cuda" if torch.cuda.is_available() else "cpu"))
+    device = resolve_torch_device(device_str, logger=logger)
     logger.info("Inference device: %s", device)
 
     smoother = FaceSmoother(alpha=smoothing_alpha)

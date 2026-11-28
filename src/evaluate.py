@@ -23,7 +23,13 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from src.dataset import build_transforms, scan_dataset_dir
-from src.logging_utils import EMOTION_LABELS, configure_logging, get_logger, load_json_file
+from src.logging_utils import (
+    EMOTION_LABELS,
+    configure_logging,
+    get_logger,
+    load_json_file,
+    resolve_torch_device,
+)
 from src.model import get_emotion_classifier
 from src.prediction import predict_probabilities
 from src.preprocessing import (
@@ -78,6 +84,8 @@ class EvaluationDataset(Dataset):
 
 
 def make_metrics(targets, predictions) -> dict:
+    if not targets or len(targets) != len(predictions):
+        raise ValueError("targets and predictions must be non-empty and of equal length.")
     indices = list(range(len(LABELS)))
     return {
         "samples": len(targets),
@@ -261,7 +269,7 @@ def main() -> None:
     del payload, state
 
     torch.set_num_threads(2)
-    device = torch.device(args.device)
+    device = resolve_torch_device(args.device, logger=logger)
     model.to(device).eval()
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
