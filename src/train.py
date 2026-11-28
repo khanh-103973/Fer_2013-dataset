@@ -1,10 +1,10 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import random
 import sys
 import time
-from pathlib import Path
 from typing import Optional, Tuple
 
 import numpy as np
@@ -17,8 +17,16 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 from tqdm import tqdm
 
 from src.dataset import create_dataloader, scan_dataset_dir
+from src.logging_utils import (
+    configure_logging,
+    get_logger,
+    load_checkpoint_state_dict,
+    load_json_file,
+)
 from src.model import get_emotion_classifier
 from src.preprocessing import PREPROCESS_MODES, resolve_preprocess_mode
+
+logger = get_logger(__name__)
 
 
 class FocalLoss(nn.Module):
@@ -41,7 +49,7 @@ class FocalLoss(nn.Module):
 
         if self.reduction == "mean":
             return focal_loss.mean()
-        elif self.reduction == "sum":
+        if self.reduction == "sum":
             return focal_loss.sum()
         return focal_loss
 
@@ -50,12 +58,33 @@ def calculate_class_weights(labels: list, num_classes: int = 7) -> torch.Tensor:
     """Tính trọng số nghịch đảo tần suất xuất hiện của từng lớp cảm xúc."""
     counts = np.bincount(labels, minlength=num_classes)
     total_samples = len(labels)
-    # Tránh chia cho 0 nếu lớp nào đó tạm thời không có mẫu
     counts = np.maximum(counts, 1)
     weights = total_samples / (num_classes * counts.astype(np.float32))
-    # Chuẩn hóa về trung bình là 1.0
     weights = weights / np.mean(weights)
     return torch.tensor(weights, dtype=torch.float32)
+
+
+def seed_everything(seed: int) -> None:
+    """Set Python, NumPy, and PyTorch random seeds for reproducibility."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.set_num_threads(4)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def build_criterion(loss_type: str, train_labels: list, device: torch.device) -> nn.Module:
+    """Create the configured classification loss function."""
+    class_weights = calculate_class_weights(train_labels, num_classes=7).to(device)
+    if loss_type == "weighted_ce":
+        logger.info("Using weighted CrossEntropyLoss")
+        return nn.CrossEntropyLoss(weight=class_weights)
+    if loss_type == "focal":
+        logger.info("Using FocalLoss (alpha=inverse class frequency, gamma=2.0)")
+        return FocalLoss(alpha=class_weights, gamma=2.0)
+    logger.info("Using standard CrossEntropyLoss")
+    return nn.CrossEntropyLoss()
 
 
 def train_epoch(
@@ -84,7 +113,6 @@ def train_epoch(
         else:
             loss.backward()
 
-        # Ngăn chặn nổ gradient do dữ liệu nhiễu ánh sáng
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         if scaler is not None:
             scaler.step(optimizer)
@@ -100,8 +128,13 @@ def train_epoch(
 
         pbar.set_postfix(loss=f"{loss.item():.4f}", acc=f"{correct_preds / total_samples:.3f}")
         if not sys.stderr.isatty() and (step == 1 or step % 100 == 0):
-            print(f"    Batch {step}/{len(loader)} | loss={running_loss / total_samples:.4f} "
-                  f"| acc={correct_preds / total_samples:.3f}", flush=True)
+            logger.info(
+                "Batch %d/%d | loss=%.4f | acc=%.3f",
+                step,
+                len(loader),
+                running_loss / total_samples,
+                correct_preds / total_samples,
+            )
 
     return running_loss / total_samples, correct_preds / total_samples
 
@@ -112,7 +145,7 @@ def evaluate(
     criterion: nn.Module,
     device: torch.device,
 ) -> Tuple[float, float, float]:
-    """Đánh giá mô hình trên tập validation, trả về (loss, accuracy, macro_f1)."""
+    """Đánh giá mô hình trên tập validation hoặc test, trả về (loss, accuracy, macro_f1)."""
     model.eval()
     running_loss, correct_preds, total_samples = 0.0, 0, 0
     all_preds, all_targets = [], []
@@ -135,25 +168,26 @@ def evaluate(
     acc = correct_preds / total_samples if total_samples > 0 else 0.0
     macro_f1 = f1_score(all_targets, all_preds, average="macro", zero_division=0)
     avg_loss = running_loss / total_samples if total_samples > 0 else 0.0
-
     return avg_loss, acc, float(macro_f1)
 
 
-def save_checkpoint(contents, path):
+def save_checkpoint(contents, path) -> None:
     """Keep the previous complete checkpoint if saving is interrupted."""
     temporary = str(path) + ".tmp"
     torch.save(contents, temporary)
     os.replace(temporary, path)
 
 
-def validate_scratch_resume(config, architecture):
+def validate_scratch_resume(config: dict, architecture: str) -> None:
     if config.get("initialization") != "random":
-        raise ValueError("Checkpoint is not verified as trained from scratch. Start a new run; do not resume old pretrained runs.")
+        raise ValueError(
+            "Checkpoint is not verified as trained from scratch. Start a new run; do not resume old pretrained runs."
+        )
     if config.get("model") != architecture:
         raise ValueError("Checkpoint architecture does not match --model.")
 
 
-def main():
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Huấn luyện mô hình nhận diện cảm xúc kháng biến động ánh sáng")
     parser.add_argument("--data_dir", type=str, default="data", help="Thư mục gốc chứa train/ và val/")
     parser.add_argument("--model", choices=["cnn", "resnet50"], default="resnet50")
@@ -162,7 +196,7 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate khởi tạo")
     parser.add_argument("--weight_decay", type=float, default=1e-2, help="Hệ số suy giảm trọng số AdamW")
     parser.add_argument("--img_size", type=int, default=224, help="Kích thước ảnh đầu vào")
-    parser.add_argument("--loss_type", type=str, choices=["ce", "weighted_ce", "focal"], default="focal", help="Hàm mất mát")
+    parser.add_argument("--loss_type", type=str, choices=["ce", "weighted_ce", "focal"], default="focal")
     parser.add_argument("--no_clahe", action="store_true", help="Không sử dụng CLAHE tiền xử lý")
     parser.add_argument(
         "--preprocess_mode",
@@ -177,8 +211,57 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", type=str, default="", help="Checkpoint để tiếp tục huấn luyện")
     parser.add_argument("--no_amp", action="store_true", help="Tắt mixed precision trên GPU")
-    parser.add_argument("--augmentation", choices=["basic", "lighting"], default="lighting",
-                        help="basic: resize/flip; lighting: thêm biến đổi ánh sáng")
+    parser.add_argument(
+        "--augmentation",
+        choices=["basic", "lighting"],
+        default="lighting",
+        help="basic: resize/flip; lighting: thêm biến đổi ánh sáng",
+    )
+    return parser
+
+
+def evaluate_final_test(
+    model: nn.Module,
+    best_weights_path: str,
+    criterion: nn.Module,
+    args: argparse.Namespace,
+    use_clahe: bool,
+    preprocess_mode: str,
+    best_val_acc: float,
+    device: torch.device,
+) -> None:
+    """Evaluate the best checkpoint on data/test when available and persist test_metrics.json."""
+    if not os.path.exists(best_weights_path):
+        return
+    logger.info("Best weights saved at: %s", best_weights_path)
+    test_loader = create_dataloader(
+        os.path.join(args.data_dir, "test"),
+        batch_size=args.batch_size,
+        is_train=False,
+        img_size=args.img_size,
+        use_clahe=use_clahe,
+        use_gamma=args.use_gamma,
+        num_workers=args.num_workers,
+        preprocess_mode=preprocess_mode,
+    )
+    if test_loader is None:
+        return
+    model.load_state_dict(load_checkpoint_state_dict(Path(best_weights_path), map_location=device))
+    test_loss, test_acc, test_f1 = evaluate(model, test_loader, criterion, device)
+    report = {
+        "test_loss": test_loss,
+        "test_accuracy": test_acc,
+        "test_macro_f1": test_f1,
+        "test_samples": len(test_loader.dataset),
+        "best_val_accuracy": best_val_acc,
+    }
+    (Path(args.weights_dir) / "test_metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    logger.info("Test Acc: %.2f%% | Test Macro F1: %.2f%%", test_acc * 100, test_f1 * 100)
+
+
+def main() -> None:
+    configure_logging()
+    parser = build_arg_parser()
     args = parser.parse_args()
 
     if args.batch_size < 2 or args.epochs < 1:
@@ -186,50 +269,39 @@ def main():
     args.initialization = "random"
     if args.weights_dir is None:
         args.weights_dir = str(Path(args.resume).parent) if args.resume else f"weights/{args.model}_scratch"
+
     if args.resume:
         if Path(args.resume).resolve().parent != Path(args.weights_dir).resolve():
             parser.error("Resume into the original checkpoint directory so the best model remains available.")
-        saved_config_path = Path(args.resume).parent / "training_config.json"
-        saved_config = json.loads(saved_config_path.read_text(encoding="utf-8")) if saved_config_path.exists() else {}
+        saved_config = load_json_file(Path(args.resume).parent / "training_config.json", logger=logger)
         validate_scratch_resume(saved_config, args.model)
-    elif any((Path(args.weights_dir) / name).exists() for name in
-             ("training_config.json", "best_emotion_model.pth", "training_checkpoint.pth")):
+    elif any(
+        (Path(args.weights_dir) / name).exists()
+        for name in ("training_config.json", "best_emotion_model.pth", "training_checkpoint.pth")
+    ):
         parser.error("Output directory contains a previous run. Use --resume or a new --weights_dir.")
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    torch.set_num_threads(4)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(args.seed)
 
+    seed_everything(args.seed)
     os.makedirs(args.weights_dir, exist_ok=True)
     device = torch.device(args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu"))
-    print(f"[*] Sử dụng thiết bị tính toán: {device}")
+    logger.info("Using device: %s", device)
 
     train_dir = os.path.join(args.data_dir, "train")
     val_dir = os.path.join(args.data_dir, "val")
-
-    use_clahe = not args.no_clahe
-    preprocess_mode = resolve_preprocess_mode(args.preprocess_mode, use_clahe=use_clahe)
+    preprocess_mode = resolve_preprocess_mode(args.preprocess_mode, use_clahe=not args.no_clahe)
     args.preprocess_mode = preprocess_mode
     use_clahe = preprocess_mode in {"lab_clahe", "hsv_clahe"}
-    print(f"[*] Chế độ tiền xử lý ảnh: {preprocess_mode} (gamma={args.use_gamma})")
+    logger.info("Preprocessing mode: %s (gamma=%s)", preprocess_mode, args.use_gamma)
 
-    print(f"[*] Đang quét dữ liệu tại '{train_dir}' và '{val_dir}'...")
     train_paths, train_labels = scan_dataset_dir(train_dir)
-    val_paths, val_labels = scan_dataset_dir(val_dir)
-
+    val_paths, _ = scan_dataset_dir(val_dir)
     if not train_paths:
-        print(f"[!] Cảnh báo: Không tìm thấy ảnh trong thư mục '{train_dir}'.")
-        print("    Vui lòng đặt ảnh vào data/train/<class_name>/ và data/val/<class_name>/")
-        print("    Ví dụ nhãn: angry, disgust, fear, happy, neutral, sad, surprise")
+        logger.warning("No images found in '%s'. Place class folders under data/train/ and data/val/.", train_dir)
         return
-
-    print(f"    - Tập train: {len(train_paths)} ảnh")
-    print(f"    - Tập val:   {len(val_paths)} ảnh")
     if not val_paths:
         raise ValueError("Validation images are required to select the best model.")
 
+    logger.info("Dataset counts | train=%d | val=%d", len(train_paths), len(val_paths))
     train_loader = create_dataloader(
         train_dir,
         batch_size=args.batch_size,
@@ -252,21 +324,11 @@ def main():
         preprocess_mode=preprocess_mode,
     )
 
-    # Khởi tạo loss function
-    class_weights = calculate_class_weights(train_labels, num_classes=7).to(device)
-    if args.loss_type == "weighted_ce":
-        criterion = nn.CrossEntropyLoss(weight=class_weights)
-        print("[*] Áp dụng weighted CrossEntropyLoss")
-    elif args.loss_type == "focal":
-        criterion = FocalLoss(alpha=class_weights, gamma=2.0)
-        print("[*] Áp dụng FocalLoss (chống mất cân bằng dữ liệu)")
-    else:
-        criterion = nn.CrossEntropyLoss()
-        print("[*] Áp dụng chuẩn CrossEntropyLoss")
-
-    print(f"[*] Model: {args.model}; initialization: random (no ImageNet weights)", flush=True)
-    model = get_emotion_classifier(num_classes=7, dropout_rate=0.4, pretrained=False,
-                                   architecture=args.model).to(device)
+    criterion = build_criterion(args.loss_type, train_labels, device)
+    logger.info("Model: %s; initialization: random (no ImageNet weights)", args.model)
+    model = get_emotion_classifier(
+        num_classes=7, dropout_rate=0.4, pretrained=False, architecture=args.model
+    ).to(device)
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
     scaler = torch.amp.GradScaler("cuda") if device.type == "cuda" and not args.no_amp else None
@@ -278,6 +340,7 @@ def main():
     history_path = Path(args.weights_dir) / "training_history.json"
     start_epoch = 1
     history = []
+
     if args.resume:
         checkpoint = torch.load(args.resume, map_location=device, weights_only=True)
         validate_scratch_resume(checkpoint.get("config", {}), args.model)
@@ -289,59 +352,64 @@ def main():
         start_epoch = checkpoint["epoch"] + 1
         best_val_acc = checkpoint["best_val_acc"]
         history = checkpoint["history"]
+
     (Path(args.weights_dir) / "training_config.json").write_text(
         json.dumps(vars(args), indent=2), encoding="utf-8"
     )
 
-    print("[*] Bắt đầu quá trình huấn luyện...")
+    logger.info("Starting training from epoch %d to %d", start_epoch, args.epochs)
     for epoch in range(start_epoch, args.epochs + 1):
         started = time.monotonic()
-        print(f"[*] Epoch {epoch}/{args.epochs} starting", flush=True)
         train_loss, train_acc = train_epoch(model, train_loader, criterion, optimizer, device, scaler)
+        val_loss, val_acc, val_f1 = evaluate(model, val_loader, criterion, device)
+        logger.info(
+            "Epoch [%02d/%02d] Train Loss: %.4f | Train Acc: %.2f%% || Val Loss: %.4f | Val Acc: %.2f%% | Val F1: %.2f%%",
+            epoch,
+            args.epochs,
+            train_loss,
+            train_acc * 100,
+            val_loss,
+            val_acc * 100,
+            val_f1 * 100,
+        )
 
-        if val_loader:
-            val_loss, val_acc, val_f1 = evaluate(model, val_loader, criterion, device)
-            print(
-                f"Epoch [{epoch:02d}/{args.epochs:02d}] "
-                f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc*100:.2f}% || "
-                f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc*100:.2f}% | Val F1: {val_f1*100:.2f}%"
-            )
-
-            if val_acc > best_val_acc:
-                best_val_acc = val_acc
-                save_checkpoint(model.state_dict(), best_weights_path)
-                print(f"  >>> Đã cập nhật mô hình tốt nhất với Val Acc = {best_val_acc*100:.2f}%")
-        else:
-            print(f"Epoch [{epoch:02d}/{args.epochs:02d}] Train Loss: {train_loss:.4f} | Train Acc: {train_acc*100:.2f}%")
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            save_checkpoint(model.state_dict(), best_weights_path)
+            logger.info("Updated best model checkpoint with Val Acc = %.2f%%", best_val_acc * 100)
 
         save_checkpoint(model.state_dict(), last_weights_path)
         scheduler.step()
-        history.append({"epoch": epoch, "train_loss": train_loss, "train_accuracy": train_acc,
-                        "val_loss": val_loss, "val_accuracy": val_acc, "val_macro_f1": val_f1,
-                        "seconds": time.monotonic() - started})
-        save_checkpoint({"epoch": epoch, "config": vars(args), "model_state_dict": model.state_dict(),
-                         "optimizer_state_dict": optimizer.state_dict(),
-                         "scheduler_state_dict": scheduler.state_dict(),
-                         "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
-                         "best_val_acc": best_val_acc, "history": history}, resume_path)
-        history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
-        print(f"[*] Saved epoch {epoch}; duration {history[-1]['seconds']:.1f}s", flush=True)
-
-    print("[*] Quá trình huấn luyện hoàn tất!")
-    if os.path.exists(best_weights_path):
-        print(f"[*] Trọng số tốt nhất được lưu tại: {best_weights_path}")
-        test_loader = create_dataloader(
-            os.path.join(args.data_dir, "test"), batch_size=args.batch_size, is_train=False,
-            img_size=args.img_size, use_clahe=use_clahe, use_gamma=args.use_gamma,
-            num_workers=args.num_workers, preprocess_mode=preprocess_mode,
+        duration = time.monotonic() - started
+        history.append({
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "train_accuracy": train_acc,
+            "val_loss": val_loss,
+            "val_accuracy": val_acc,
+            "val_macro_f1": val_f1,
+            "seconds": duration,
+        })
+        save_checkpoint(
+            {
+                "epoch": epoch,
+                "config": vars(args),
+                "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "scheduler_state_dict": scheduler.state_dict(),
+                "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
+                "best_val_acc": best_val_acc,
+                "history": history,
+            },
+            resume_path,
         )
-        if test_loader is not None:
-            model.load_state_dict(torch.load(best_weights_path, map_location=device, weights_only=True))
-            test_loss, test_acc, test_f1 = evaluate(model, test_loader, criterion, device)
-            report = {"test_loss": test_loss, "test_accuracy": test_acc, "test_macro_f1": test_f1,
-                      "test_samples": len(test_loader.dataset), "best_val_accuracy": best_val_acc}
-            (Path(args.weights_dir) / "test_metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-            print(f"[*] Test Acc: {test_acc*100:.2f}% | Test Macro F1: {test_f1*100:.2f}%", flush=True)
+        history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
+        logger.info("Saved epoch %d (%.1fs)", epoch, duration)
+
+    logger.info("Training completed.")
+    evaluate_final_test(
+        model, best_weights_path, criterion, args, use_clahe, preprocess_mode, best_val_acc, device
+    )
 
 
 if __name__ == "__main__":

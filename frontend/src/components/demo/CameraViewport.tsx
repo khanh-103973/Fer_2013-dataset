@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { DemoPresetScene } from "../../data/demoFixtures";
 import type { DemoLifecycleStatus, FacePrediction } from "../../types/fer";
+import { formatSeconds } from "../../utils/formatters";
 import { StatusBadge } from "../common/StatusBadge";
 import { FaceOverlayCanvas } from "./FaceOverlayCanvas";
 import { IllustrativePortraitScene } from "./IllustrativePortraitScene";
@@ -58,13 +59,6 @@ interface CameraViewportProps {
   fps: number | null;
   latencyMs: number | null;
   statusMessage: string;
-}
-
-function formatSeconds(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return "00:00";
-  const mins = Math.floor(sec / 60);
-  const rem = Math.floor(sec % 60);
-  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
 function getStatusBadgeMeta(status: DemoLifecycleStatus): {

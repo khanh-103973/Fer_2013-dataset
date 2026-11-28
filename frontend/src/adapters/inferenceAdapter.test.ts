@@ -3,8 +3,11 @@ import {
   DISCONNECTED_CAPABILITIES,
   fetchInferenceHealth,
   formatPredictionHeadline,
+  formatPreprocessModeLabel,
   predictSingleFrame,
 } from "./inferenceAdapter";
+import { mapInferenceError } from "../utils/demoMedia";
+import { formatDeltaPoints, formatInteger, formatPercent, formatSeconds } from "../utils/formatters";
 
 describe("inferenceAdapter", () => {
   it("returns disconnected capabilities when API base URL is empty", async () => {
@@ -54,5 +57,21 @@ describe("inferenceAdapter", () => {
         uncertain: false,
       })
     ).toBe("Vui vẻ");
+  });
+
+  it("formats preprocessing modes, numeric formatters, and API error mappings", () => {
+    expect(formatPreprocessModeLabel("hsv_hist", false)).toBe("HSV Histogram (kênh V)");
+    expect(formatPreprocessModeLabel("lab_clahe", true)).toBe("LAB CLAHE (kênh L)");
+    expect(formatPreprocessModeLabel(undefined, false)).toBe("RGB gốc");
+
+    expect(formatPercent(0.5812)).toBe("58.12%");
+    expect(formatPercent(null)).toBe("—");
+    expect(formatInteger(3589)).toBe("3.589");
+    expect(formatSeconds(125)).toBe("02:05");
+    expect(formatDeltaPoints(0.5, 0.55)).toEqual({ text: "B - A: +5.00 đ%", positive: true });
+
+    expect(mapInferenceError(new Error("PAYLOAD_TOO_LARGE"), false, "image").status).toBe("invalid_image");
+    expect(mapInferenceError(new Error("MISSING_CHECKPOINT"), false, "live").status).toBe("missing_checkpoint");
+    expect(mapInferenceError(new Error("network"), true, "live").message).toContain("20 giây");
   });
 });

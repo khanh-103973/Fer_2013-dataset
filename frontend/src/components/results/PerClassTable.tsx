@@ -1,21 +1,12 @@
 import { getEmotionViLabel } from "../../constants/emotions";
 import type { PerClassMetric } from "../../types/fer";
+import { formatInteger, formatPercent } from "../../utils/formatters";
 
 interface PerClassTableProps {
   labels: string[];
   perClass: Record<string, PerClassMetric>;
   runLabel: string;
   conditionLabel: string;
-}
-
-function fmtPct(val: number | null | undefined): string {
-  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
-  return `${(val * 100).toFixed(1)}%`;
-}
-
-function fmtInt(val: number | null | undefined): string {
-  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
-  return Math.round(val).toLocaleString("vi-VN");
 }
 
 export function PerClassTable({
@@ -69,16 +60,16 @@ export function PerClassTable({
                     <span className="ml-1.5 text-xs text-[#94A3B8]">({label})</span>
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-[#F1F5F9]">
-                    {fmtPct(row?.precision)}
+                    {formatPercent(row?.precision, 1)}
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-[#F1F5F9]">
-                    {fmtPct(row?.recall)}
+                    {formatPercent(row?.recall, 1)}
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums font-semibold text-[#2DD4BF]">
-                    {fmtPct(row?.["f1-score"])}
+                    {formatPercent(row?.["f1-score"], 1)}
                   </td>
                   <td className="py-2.5 pl-3 text-right tabular-nums text-[#94A3B8]">
-                    {fmtInt(row?.support)}
+                    {formatInteger(row?.support)}
                   </td>
                 </tr>
               );

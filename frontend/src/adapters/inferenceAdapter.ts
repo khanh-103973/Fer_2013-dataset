@@ -5,6 +5,7 @@ import type {
   InferenceFrameResult,
   ModelArch,
 } from "../types/fer";
+import { isAbortError } from "../utils/demoMedia";
 
 export function getApiBaseUrl(): string {
   const raw = import.meta.env.VITE_API_BASE_URL as string | undefined;
@@ -151,7 +152,10 @@ export async function fetchInferenceHealth(
           ? data.default_min_confidence
           : 0.6,
     };
-  } catch {
+  } catch (err) {
+    if (!isAbortError(err)) {
+      console.warn("[inferenceAdapter] Health check failed:", err);
+    }
     return DISCONNECTED_CAPABILITIES;
   }
 }
@@ -193,10 +197,13 @@ export async function predictSingleFrame(
     }),
   });
 
-  if (res.status === 404 || res.status === 422) {
+  if (res.status === 404 || res.status === 413 || res.status === 422) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };
     if (errBody.error === "MISSING_CHECKPOINT") {
       throw new Error("MISSING_CHECKPOINT");
+    }
+    if (res.status === 413 || errBody.error === "PAYLOAD_TOO_LARGE") {
+      throw new Error("PAYLOAD_TOO_LARGE");
     }
     throw new Error(errBody.error || `HTTP_${res.status}`);
   }

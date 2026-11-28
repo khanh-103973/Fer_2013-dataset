@@ -26,9 +26,12 @@ from src.inference import (
     build_inference_transform,
     predict_frame_detections,
 )
+from src.logging_utils import configure_logging, get_logger, load_json_file
 from src.model import get_emotion_classifier
 from src.prediction import FaceSmoother
 from src.preprocessing import preprocess_mode_from_config
+
+logger = get_logger(__name__)
 
 
 MODEL_DISPLAY_LABELS = {
@@ -97,13 +100,7 @@ class InferenceRegistry:
 
     def _inspect_checkpoints(self):
         for arch, path in self.weight_paths.items():
-            config_path = path.parent / "training_config.json"
-            config = (
-                json.loads(config_path.read_text(encoding="utf-8"))
-                if config_path.exists()
-                else {}
-            )
-            self._configs[arch] = config
+            self._configs[arch] = load_json_file(path.parent / "training_config.json", logger=logger)
 
     def _get_cached_sha256(self, path: Path) -> Optional[str]:
         if not path.is_file():
@@ -188,8 +185,8 @@ class InferenceRegistry:
             if callable(close_fn):
                 try:
                     close_fn()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed to close evicted MediaPipe detector: %s", exc)
         return detector
 
     def _get_smoother(self, session_key: str, alpha: float) -> Optional[FaceSmoother]:
@@ -371,8 +368,10 @@ def create_handler(registry: InferenceRegistry):
                 )
                 self._send_json(200, result)
             except FileNotFoundError as exc:
+                logger.warning("Missing checkpoint requested: %s", exc)
                 self._send_json(404, {"error": "MISSING_CHECKPOINT", "detail": str(exc)})
             except Exception as exc:
+                logger.warning("Rejected /api/predict request: %s", exc)
                 self._send_json(422, {"error": "BAD_REQUEST", "detail": str(exc)})
 
         def log_message(self, format, *args):
@@ -383,6 +382,7 @@ def create_handler(registry: InferenceRegistry):
 
 
 def main():
+    configure_logging()
     parser = argparse.ArgumentParser(description="FER Lab local inference API server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
@@ -407,11 +407,11 @@ def main():
         grayscale=args.grayscale,
     )
     server = ThreadingHTTPServer((args.host, args.port), create_handler(registry))
-    print(f"[FER Lab API] Listening on http://{args.host}:{args.port} (device={device})", flush=True)
+    logger.info("FER Lab API listening on http://%s:%d (device=%s)", args.host, args.port, device)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[FER Lab API] Shutting down.", flush=True)
+        logger.info("FER Lab API shutting down.")
     finally:
         server.server_close()
 

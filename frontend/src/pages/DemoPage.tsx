@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  DISCONNECTED_CAPABILITIES,
   fetchInferenceHealth,
   getApiBaseUrl,
   predictSingleFrame,
@@ -23,6 +24,11 @@ import type {
   InferenceFrameResult,
   ModelArch,
 } from "../types/fer";
+import {
+  captureScaledFrame,
+  loadScaledImageDataUrl,
+  mapInferenceError,
+} from "../utils/demoMedia";
 
 interface DemoPageProps {
   demoMode: boolean;
@@ -86,36 +92,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
 
   const effectiveCapabilities: InferenceCapabilities = demoMode
     ? DEMO_INFERENCE_CAPABILITIES
-    : capabilities ?? {
-        connected: false,
-        models: {
-          cnn: {
-            arch: "cnn",
-            label: "CNN tự thiết kế",
-            available: false,
-            weightsPath: "weights/cnn_clahe_only_30ep/best_emotion_model.pth",
-            initialization: "random",
-            sha256: null,
-            preprocessing: { img_size: 224, clahe: true, gamma: false, grayscale: true },
-          },
-          resnet50: {
-            arch: "resnet50",
-            label: "ResNet-50",
-            available: false,
-            weightsPath: "weights/resnet50_scratch/best_emotion_model.pth",
-            initialization: "random",
-            sha256: null,
-            preprocessing: { img_size: 224, clahe: true, gamma: false, grayscale: true },
-          },
-        },
-        supportsTta: false,
-        supportsThreshold: false,
-        supportsSmoothing: false,
-        supportsMinConfidence: false,
-        defaultEmotionThreshold: 0.45,
-        defaultSmoothingAlpha: 0.4,
-        defaultMinConfidence: 0.6,
-      };
+    : capabilities ?? DISCONNECTED_CAPABILITIES;
 
   const cancelInFlightInference = useCallback(() => {
     if (abortControllerRef.current) {
@@ -322,43 +299,15 @@ export function DemoPage({ demoMode }: DemoPageProps) {
     setImageDataUrl(null);
     setImageNaturalSize(null);
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        setApiErrorStatus("invalid_image");
-        setApiErrorMessage("Không đọc được tệp ảnh. Hãy chọn ảnh JPG/PNG hợp lệ.");
-        return;
-      }
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 960;
-        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
-        const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          setImageDataUrl(reader.result as string);
-          setImageNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-          return;
-        }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        setImageNaturalSize({ w: targetW, h: targetH });
-        setImageDataUrl(canvas.toDataURL("image/jpeg", 0.9));
-      };
-      img.onerror = () => {
+    loadScaledImageDataUrl(file, 960)
+      .then(({ dataUrl, width, height }) => {
+        setImageNaturalSize({ w: width, h: height });
+        setImageDataUrl(dataUrl);
+      })
+      .catch(() => {
         setApiErrorStatus("invalid_image");
         setApiErrorMessage("Tệp ảnh bị lỗi hoặc không đúng định dạng hình ảnh.");
-      };
-      img.src = reader.result;
-    };
-    reader.onerror = () => {
-      setApiErrorStatus("invalid_image");
-      setApiErrorMessage("Không thể đọc tệp ảnh đã chọn.");
-    };
-    reader.readAsDataURL(file);
+      });
   };
 
   const handleToggleVideoPlay = () => {
@@ -418,15 +367,6 @@ export function DemoPage({ demoMode }: DemoPageProps) {
       if (!captureCanvasRef.current) {
         captureCanvasRef.current = document.createElement("canvas");
       }
-      const canvas = captureCanvasRef.current;
-      const scale = Math.min(1, 640 / Math.max(1, video.videoWidth));
-      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        timerId = window.setTimeout(tick, 120);
-        return;
-      }
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 20000);
       abortControllerRef.current = controller;
@@ -434,16 +374,10 @@ export function DemoPage({ demoMode }: DemoPageProps) {
       const started = performance.now();
 
       try {
-        let imageDataUrl: string;
-        try {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          imageDataUrl = canvas.toDataURL("image/jpeg", 0.8);
-        } catch {
-          throw new Error("INVALID_IMAGE");
-        }
+        const frameDataUrl = captureScaledFrame(video, captureCanvasRef.current, 640, 0.8);
         const res = await predictSingleFrame(
           {
-            imageDataUrl,
+            imageDataUrl: frameDataUrl,
             model: selectedModel,
             tta,
             emotionThreshold,
@@ -470,17 +404,9 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         });
       } catch (err) {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : "";
-        if (msg === "MISSING_CHECKPOINT") {
-          setApiErrorStatus("missing_checkpoint");
-          setApiErrorMessage("Thiếu tệp trọng số (.pth) cho mô hình đã chọn.");
-        } else if (msg === "INVALID_IMAGE") {
-          setApiErrorStatus("invalid_image");
-          setApiErrorMessage("Không đọc được khung hình. Hãy thử khung hình hoặc video khác.");
-        } else {
-          setApiErrorStatus("service_disconnected");
-          setApiErrorMessage(controller.signal.aborted ? "API chưa trả kết quả sau 20 giây." : "Yêu cầu suy luận thất bại. Kiểm tra dịch vụ Python.");
-        }
+        const mapped = mapInferenceError(err, controller.signal.aborted, "live");
+        setApiErrorStatus(mapped.status);
+        setApiErrorMessage(mapped.message);
         setInferenceResult(null);
         setSelectedFaceId(null);
         setMeasuredFps(null);
@@ -558,21 +484,9 @@ export function DemoPage({ demoMode }: DemoPageProps) {
       })
       .catch((err) => {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : "";
-        if (msg === "MISSING_CHECKPOINT") {
-          setApiErrorStatus("missing_checkpoint");
-          setApiErrorMessage("Thiếu tệp trọng số (.pth) cho mô hình đã chọn.");
-        } else if (msg === "INVALID_IMAGE") {
-          setApiErrorStatus("invalid_image");
-          setApiErrorMessage("Không đọc được ảnh tải lên. Hãy chọn ảnh JPG/PNG khác.");
-        } else {
-          setApiErrorStatus("service_disconnected");
-          setApiErrorMessage(
-            controller.signal.aborted
-              ? "API chưa trả kết quả sau 20 giây."
-              : "Yêu cầu suy luận thất bại. Kiểm tra dịch vụ Python."
-          );
-        }
+        const mapped = mapInferenceError(err, controller.signal.aborted, "image");
+        setApiErrorStatus(mapped.status);
+        setApiErrorMessage(mapped.message);
         setInferenceResult(null);
         setSelectedFaceId(null);
       })

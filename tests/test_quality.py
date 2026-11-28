@@ -10,6 +10,7 @@ import torch
 
 from src.dataset import RobustEmotionDataset, scan_dataset_dir
 from src.evaluate import change_lighting, make_metrics
+from src.logging_utils import load_checkpoint_state_dict, load_json_file
 from src.prediction import FaceSmoother, clip_face_box, predict_probabilities
 from src.preprocessing import (
     PREPROCESS_MODES,
@@ -173,6 +174,25 @@ class QualityChecks(unittest.TestCase):
             show.assert_called_once()
             capture.release.assert_called_once()
             context.__exit__.assert_called_once()
+
+    def test_logging_utils_safe_json_and_checkpoint_loading(self):
+        import logging
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(load_json_file(root / "missing.json"), {})
+
+            corrupt = root / "corrupt.json"
+            corrupt.write_text("{bad json", encoding="utf-8")
+            test_logger = logging.getLogger("test_logging_utils")
+            with self.assertLogs(test_logger, level="WARNING") as captured:
+                self.assertEqual(load_json_file(corrupt, logger=test_logger), {})
+            self.assertTrue(any("Failed to read JSON file" in msg for msg in captured.output))
+
+            ckpt = root / "nested.pth"
+            torch.save({"model_state_dict": {"weight": torch.tensor([1.0])}}, ckpt)
+            state = load_checkpoint_state_dict(ckpt)
+            torch.testing.assert_close(state["weight"], torch.tensor([1.0]))
 
 
 if __name__ == "__main__":

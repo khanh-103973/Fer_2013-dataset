@@ -18,35 +18,11 @@ import {
 } from "../constants/emotions";
 import { DEMO_EXPERIMENT_REPORTS } from "../data/demoFixtures";
 import type { ExperimentReport } from "../types/fer";
+import { formatDeltaPoints, formatInteger, formatPercent } from "../utils/formatters";
 
 interface ResultsPageProps {
   demoMode: boolean;
   onEnableDemoMode: () => void;
-}
-
-function fmtPct(val: number | null | undefined): string {
-  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
-  return `${(val * 100).toFixed(2)}%`;
-}
-
-function fmtCount(val: number | null | undefined): string {
-  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
-  return Math.round(val).toLocaleString("vi-VN");
-}
-
-function fmtDelta(a: number | null | undefined, b: number | null | undefined): {
-  text: string | null;
-  positive: boolean | null;
-} {
-  if (typeof a !== "number" || typeof b !== "number") {
-    return { text: null, positive: null };
-  }
-  const diff = (b - a) * 100;
-  const sign = diff > 0 ? "+" : "";
-  return {
-    text: `B - A: ${sign}${diff.toFixed(2)} đ%`,
-    positive: diff > 0 ? true : diff < 0 ? false : null,
-  };
 }
 
 export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
@@ -151,8 +127,8 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
   const condA = runA?.conditions[condition] ?? null;
   const condB = comparison.comparable ? runB?.conditions[condition] ?? null : null;
 
-  const accDelta = fmtDelta(condA?.accuracy, condB?.accuracy);
-  const f1Delta = fmtDelta(condA?.macro_f1, condB?.macro_f1);
+  const accDelta = formatDeltaPoints(condA?.accuracy, condB?.accuracy);
+  const f1Delta = formatDeltaPoints(condA?.macro_f1, condB?.macro_f1);
 
   const activeMatrixRun =
     matrixTarget === "B" && runB && comparison.comparable ? runB : runA;
@@ -283,9 +259,9 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
             <MetricCard
               title="Accuracy"
               subtitle={`Điều kiện: ${LIGHTING_CONDITION_META[condition].labelVi}`}
-              valueA={fmtPct(condA?.accuracy)}
+              valueA={formatPercent(condA?.accuracy)}
               labelA={runA.id}
-              valueB={runB && comparison.comparable ? fmtPct(condB?.accuracy) : null}
+              valueB={runB && comparison.comparable ? formatPercent(condB?.accuracy) : null}
               labelB={runB && comparison.comparable ? runB.id : null}
               deltaText={accDelta.text}
               deltaPositive={accDelta.positive}
@@ -294,9 +270,9 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
             <MetricCard
               title="Macro-F1"
               subtitle={`Điều kiện: ${LIGHTING_CONDITION_META[condition].labelVi}`}
-              valueA={fmtPct(condA?.macro_f1)}
+              valueA={formatPercent(condA?.macro_f1)}
               labelA={runA.id}
-              valueB={runB && comparison.comparable ? fmtPct(condB?.macro_f1) : null}
+              valueB={runB && comparison.comparable ? formatPercent(condB?.macro_f1) : null}
               labelB={runB && comparison.comparable ? runB.id : null}
               deltaText={f1Delta.text}
               deltaPositive={f1Delta.positive}
@@ -305,9 +281,9 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
             <MetricCard
               title="Số ảnh đánh giá"
               subtitle={`Tập ${runA.split.toUpperCase()} · ${LIGHTING_CONDITION_META[condition].labelVi}`}
-              valueA={fmtCount(condA?.samples)}
+              valueA={formatInteger(condA?.samples)}
               labelA={runA.id}
-              valueB={runB && comparison.comparable ? fmtCount(condB?.samples) : null}
+              valueB={runB && comparison.comparable ? formatInteger(condB?.samples) : null}
               labelB={runB && comparison.comparable ? runB.id : null}
             />
           </div>

@@ -1,6 +1,5 @@
 import argparse
 from contextlib import ExitStack
-import json
 import os
 from pathlib import Path
 import time
@@ -13,16 +12,18 @@ import mediapipe as mp
 import numpy as np
 import torch
 
+from src.logging_utils import EMOTION_LABELS, configure_logging, get_logger, load_json_file
 from src.model import get_emotion_classifier
+from src.prediction import FaceSmoother, clip_face_box, predict_probabilities
 from src.preprocessing import (
     PREPROCESS_MODES,
     preprocess_face,
     preprocess_mode_from_config,
     resolve_preprocess_mode,
 )
-from src.prediction import FaceSmoother, clip_face_box, predict_probabilities
 
-EMOTION_LABELS: List[str] = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
+logger = get_logger(__name__)
+
 # Bảng màu hiển thị cho từng cảm xúc (BGR)
 EMOTION_COLORS: List[Tuple[int, int, int]] = [
     (0, 0, 255),      # Angry: Đỏ
@@ -114,11 +115,36 @@ def predict_frame_detections(
     return boxes, probabilities
 
 
-def draw_hud(frame: np.ndarray, fps: float, total_faces: int):
+def draw_hud(frame: np.ndarray, fps: float, total_faces: int) -> None:
     """Vẽ thông tin trạng thái hệ thống góc trên màn hình."""
     info_text = f"FPS: {fps:.1f} | Phat hien: {total_faces} khuon mat | [Q]: Thoat"
     cv2.putText(frame, info_text, (15, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 3)
     cv2.putText(frame, info_text, (15, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 1)
+
+
+def draw_face_overlay(
+    frame: np.ndarray,
+    box: Tuple[int, int, int, int],
+    probs: np.ndarray,
+    emotion_threshold: float,
+    has_weights: bool,
+) -> None:
+    """Vẽ khung khuôn mặt và nhãn biểu cảm lên khung hình BGR."""
+    x1, y1, x2, y2 = box
+    pred_idx = int(np.argmax(probs))
+    confidence = float(probs[pred_idx])
+    certain = has_weights and confidence >= emotion_threshold
+    color = EMOTION_COLORS[pred_idx] if certain else (160, 160, 160)
+    label_text = (
+        f"{EMOTION_LABELS[pred_idx]}: {confidence * 100:.1f}%"
+        if certain
+        else ("Chua chac" if has_weights else "UNTRAINED DEMO")
+    )
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+    (label_w, label_h), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+    text_y = max(y1 - 10, label_h + 5)
+    cv2.rectangle(frame, (x1, text_y - label_h - 4), (x1 + label_w + 6, text_y + 4), color, cv2.FILLED)
+    cv2.putText(frame, label_text, (x1 + 3, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
 
 
 def run_inference(
@@ -144,7 +170,7 @@ def run_inference(
             "Use Python 3.11 and run: python -m pip install -r requirements.txt"
         )
     device = torch.device(device_str if device_str else ("cuda" if torch.cuda.is_available() else "cpu"))
-    print(f"[*] Inference device: {device}")
+    logger.info("Inference device: %s", device)
 
     smoother = FaceSmoother(alpha=smoothing_alpha)
     if not 0 <= emotion_threshold <= 1:
@@ -161,36 +187,33 @@ def run_inference(
         architecture=architecture,
     )
     if not has_weights:
-        print("[!] No trained weights. Running untrained camera preview.")
+        logger.warning("No trained weights found at '%s'. Running untrained camera preview.", weights_path)
 
     model.to(device)
     model.eval()
-
     transform = build_inference_transform(img_size)
 
-    # Khởi tạo nguồn video/ảnh/webcam
     is_webcam = source.isdigit()
     cap = cv2.VideoCapture(int(source) if is_webcam else source)
-
     if not cap.isOpened():
         cap.release()
         raise RuntimeError("Cannot open camera or video. Check the device, permissions and source.")
 
     mp_face_detection = mp.solutions.face_detection
     prev_time = time.time()
-
-    print("[*] Starting camera/video. Press q in the preview to exit.")
+    logger.info("Starting camera/video. Press 'q' in the preview window to exit.")
 
     with ExitStack() as resources:
         resources.callback(cv2.destroyAllWindows)
         resources.callback(cap.release)
         detector = resources.enter_context(
-            mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=min_confidence))
+            mp_face_detection.FaceDetection(model_selection=0, min_detection_confidence=min_confidence)
+        )
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
                 if is_webcam:
-                    print("[!] Camera stopped delivering frames. Check the device or try again.")
+                    logger.warning("Camera stopped delivering frames. Check the device or try again.")
                 break
 
             boxes, smoothed = predict_frame_detections(
@@ -206,34 +229,21 @@ def run_inference(
                 use_clahe=use_clahe,
                 preprocess_mode=preprocess_mode,
             )
-            for (x1, y1, x2, y2), probs in zip(boxes, smoothed):
-                pred_idx = int(np.argmax(probs))
-                confidence = float(probs[pred_idx])
-                certain = has_weights and confidence >= emotion_threshold
-                color = EMOTION_COLORS[pred_idx] if certain else (160, 160, 160)
-                label_text = (f"{EMOTION_LABELS[pred_idx]}: {confidence * 100:.1f}%" if certain
-                              else ("Chua chac" if has_weights else "UNTRAINED DEMO"))
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                (label_w, label_h), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-                text_y = max(y1 - 10, label_h + 5)
-                cv2.rectangle(frame, (x1, text_y - label_h - 4),
-                              (x1 + label_w + 6, text_y + 4), color, cv2.FILLED)
-                cv2.putText(frame, label_text, (x1 + 3, text_y),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            for box, probs in zip(boxes, smoothed):
+                draw_face_overlay(frame, box, probs, emotion_threshold, has_weights)
 
-            # Tính FPS
             curr_time = time.time()
             fps = 1.0 / (curr_time - prev_time + 1e-6)
             prev_time = curr_time
 
             draw_hud(frame, fps, len(boxes))
             cv2.imshow("Facial Emotion Recognition (Real-Time Under Complex Light)", frame)
-
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord("q"):
+            if (cv2.waitKey(1) & 0xFF) == ord("q"):
                 break
 
-def main():
+
+def main() -> None:
+    configure_logging()
     parser = argparse.ArgumentParser(description="Nhận diện cảm xúc khuôn mặt thời gian thực")
     parser.add_argument("--source", type=str, default="0", help="Nguồn: '0' (Webcam), file video hoặc ảnh")
     parser.add_argument("--model", choices=["cnn", "resnet50"], default=None, help="Mặc định theo training_config.json")
@@ -257,8 +267,7 @@ def main():
     args = parser.parse_args()
     if args.weights is None:
         args.weights = f"weights/{args.model or 'resnet50'}_scratch/best_emotion_model.pth"
-    config_path = Path(args.weights).parent / "training_config.json"
-    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    config = load_json_file(Path(args.weights).parent / "training_config.json", logger=logger)
 
     preprocess_mode = preprocess_mode_from_config(config, explicit_mode=args.preprocess_mode, explicit_clahe=args.clahe)
     run_inference(

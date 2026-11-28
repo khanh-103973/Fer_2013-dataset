@@ -11,7 +11,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from src.evaluate import change_lighting
+from src.logging_utils import configure_logging, get_logger
 from src.preprocessing import preprocess_face
+
+logger = get_logger(__name__)
 
 
 def plot_single_method(image: np.ndarray, image_path: Path, mode: str, use_gamma: bool) -> Path:
@@ -134,6 +137,7 @@ def plot_color_space_comparison(image: np.ndarray, image_path: Path, use_gamma: 
 
 
 def main():
+    configure_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, default=Path("data/test/happy/32307.png"))
     parser.add_argument("--gamma", action="store_true", help="Apply gamma before histogram equalization")
@@ -157,7 +161,7 @@ def main():
         output = plot_color_space_comparison(image, args.image, use_gamma=args.gamma)
     else:
         output = plot_single_method(image, args.image, mode=args.mode, use_gamma=args.gamma)
-    print(f"Figure saved: {output.resolve()}")
+    logger.info("Figure saved: %s", output.resolve())
 
 
 if __name__ == "__main__":

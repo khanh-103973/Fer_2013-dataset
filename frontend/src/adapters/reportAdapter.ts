@@ -10,6 +10,7 @@ import type {
   PerClassMetric,
   TrainingHistoryEpoch,
 } from "../types/fer";
+import { isAbortError } from "../utils/demoMedia";
 
 export interface ReportManifestEntry {
   id: string;
@@ -328,8 +329,10 @@ export async function loadStaticReports(signal?: AbortSignal): Promise<Experimen
             if (csvRes.ok) {
               csvFallback = parsePerClassCsv(await csvRes.text());
             }
-          } catch {
-            // Optional fallback
+          } catch (err) {
+            if (!isAbortError(err)) {
+              console.warn(`[reportAdapter] Optional per_class.csv load failed for ${entry.id}:`, err);
+            }
           }
         }
 
@@ -341,8 +344,10 @@ export async function loadStaticReports(signal?: AbortSignal): Promise<Experimen
               const parsed = await histRes.json();
               if (Array.isArray(parsed)) historySnapshot = parsed as TrainingHistoryEpoch[];
             }
-          } catch {
-            // Optional
+          } catch (err) {
+            if (!isAbortError(err)) {
+              console.warn(`[reportAdapter] Optional history_snapshot.json load failed for ${entry.id}:`, err);
+            }
           }
         }
 
@@ -359,7 +364,10 @@ export async function loadStaticReports(signal?: AbortSignal): Promise<Experimen
     );
 
     return loaded.filter((item): item is ExperimentReport => item !== null);
-  } catch {
+  } catch (err) {
+    if (!isAbortError(err)) {
+      console.warn("[reportAdapter] Failed to load static reports manifest:", err);
+    }
     return [];
   }
 }
@@ -424,8 +432,8 @@ export async function parseUploadedReportFiles(files: FileList | File[]): Promis
           learningCurvesUrl,
         })
       );
-    } catch {
-      // Skip invalid JSON files cleanly
+    } catch (err) {
+      console.warn(`[reportAdapter] Skipped invalid uploaded report '${id}':`, err);
     }
   }
   return reports;

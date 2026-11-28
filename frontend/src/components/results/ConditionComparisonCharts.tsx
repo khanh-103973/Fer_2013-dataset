@@ -20,6 +20,24 @@ interface ConditionComparisonChartsProps {
   comparable: boolean;
 }
 
+function buildConditionSeries(
+  runA: ExperimentReport,
+  runB: ExperimentReport | null,
+  showB: boolean,
+  metricKey: "accuracy" | "macro_f1"
+) {
+  return LIGHTING_CONDITION_ORDER.map((cond) => {
+    const aVal = runA.conditions[cond]?.[metricKey];
+    const bVal = showB ? runB?.conditions[cond]?.[metricKey] : undefined;
+    return {
+      condition: LIGHTING_CONDITION_META[cond].shortVi,
+      fullCondition: `${LIGHTING_CONDITION_META[cond].labelVi} (${cond})`,
+      runA: typeof aVal === "number" ? Number((aVal * 100).toFixed(2)) : null,
+      runB: typeof bVal === "number" ? Number((bVal * 100).toFixed(2)) : null,
+    };
+  });
+}
+
 export function ConditionComparisonCharts({
   runA,
   runB,
@@ -27,40 +45,18 @@ export function ConditionComparisonCharts({
 }: ConditionComparisonChartsProps) {
   const showB = Boolean(runB && comparable);
 
-  const accuracyData = LIGHTING_CONDITION_ORDER.map((cond) => {
-    const aVal = runA.conditions[cond]?.accuracy;
-    const bVal = showB ? runB?.conditions[cond]?.accuracy : undefined;
-    return {
-      condition: LIGHTING_CONDITION_META[cond].shortVi,
-      fullCondition: `${LIGHTING_CONDITION_META[cond].labelVi} (${cond})`,
-      runA: typeof aVal === "number" ? Number((aVal * 100).toFixed(2)) : null,
-      runB: typeof bVal === "number" ? Number((bVal * 100).toFixed(2)) : null,
-    };
-  });
-
-  const macroF1Data = LIGHTING_CONDITION_ORDER.map((cond) => {
-    const aVal = runA.conditions[cond]?.macro_f1;
-    const bVal = showB ? runB?.conditions[cond]?.macro_f1 : undefined;
-    return {
-      condition: LIGHTING_CONDITION_META[cond].shortVi,
-      fullCondition: `${LIGHTING_CONDITION_META[cond].labelVi} (${cond})`,
-      runA: typeof aVal === "number" ? Number((aVal * 100).toFixed(2)) : null,
-      runB: typeof bVal === "number" ? Number((bVal * 100).toFixed(2)) : null,
-    };
-  });
-
   const charts = [
     {
       id: "accuracy-chart",
       title: "Accuracy theo 4 điều kiện ánh sáng",
       subtitle: "Đơn vị: % (Ánh sáng mô phỏng cho Thiếu sáng / Quá sáng / Bóng đổ)",
-      data: accuracyData,
+      data: buildConditionSeries(runA, runB, showB, "accuracy"),
     },
     {
       id: "macro-f1-chart",
       title: "Macro-F1 theo 4 điều kiện ánh sáng",
       subtitle: "Đơn vị: % (Trung bình đều 7 lớp biểu cảm)",
-      data: macroF1Data,
+      data: buildConditionSeries(runA, runB, showB, "macro_f1"),
     },
   ];
 
