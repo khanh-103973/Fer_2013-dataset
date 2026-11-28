@@ -1,14 +1,6 @@
 {
-  "generatedAt": "2026-11-27T08:19:05.143Z",
+  "generatedAt": "2026-11-28T16:14:33.652Z",
   "reports": [
-    {
-      "id": "test_cnn_baseline",
-      "title": "test_cnn_baseline",
-      "metricsPath": "/reports/test_cnn_baseline/metrics.json",
-      "perClassCsvPath": "/reports/test_cnn_baseline/per_class.csv",
-      "historySnapshotPath": "/reports/test_cnn_baseline/history_snapshot.json",
-      "learningCurvesPath": "/reports/test_cnn_baseline/learning_curves.png"
-    },
     {
       "id": "test_cnn_baseline_30ep",
       "title": "test_cnn_baseline_30ep",

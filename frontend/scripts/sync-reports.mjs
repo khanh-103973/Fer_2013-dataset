@@ -23,9 +23,14 @@ const manifest = {
 };
 
 if (existsSync(sourceReportsDir)) {
-  const dirs = readdirSync(sourceReportsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
+  const rawDirs = readdirSync(sourceReportsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("_"))
     .sort((a, b) => a.name.localeCompare(b.name));
+  const dirNames = new Set(rawDirs.map((d) => d.name));
+  // Exclude obsolete 10-epoch baseline when the full 30-epoch report exists
+  const dirs = rawDirs.filter(
+    (entry) => !(entry.name === "test_cnn_baseline" && dirNames.has("test_cnn_baseline_30ep"))
+  );
 
   for (const dir of dirs) {
     const srcFolder = path.join(sourceReportsDir, dir.name);

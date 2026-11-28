@@ -4,6 +4,7 @@ import {
   Camera,
   CameraOff,
   FlipHorizontal2,
+  Image as ImageIcon,
   Pause,
   Play,
   Upload,
@@ -16,7 +17,7 @@ import { StatusBadge } from "../common/StatusBadge";
 import { FaceOverlayCanvas } from "./FaceOverlayCanvas";
 import { IllustrativePortraitScene } from "./IllustrativePortraitScene";
 
-export type InputSourceTab = "webcam" | "video";
+export type InputSourceTab = "webcam" | "video" | "image";
 
 interface CameraViewportProps {
   sourceTab: InputSourceTab;
@@ -45,6 +46,10 @@ interface CameraViewportProps {
   onVideoTimeUpdate: () => void;
   onVideoEnded: () => void;
   onVideoError: () => void;
+  imageFileName: string | null;
+  imageUrl: string | null;
+  onSelectImageFile: (file: File) => void;
+  onImageError: () => void;
   frameWidth: number;
   frameHeight: number;
   faces: FacePrediction[];
@@ -122,6 +127,10 @@ export function CameraViewport({
   onVideoTimeUpdate,
   onVideoEnded,
   onVideoError,
+  imageFileName,
+  imageUrl,
+  onSelectImageFile,
+  onImageError,
   frameWidth,
   frameHeight,
   faces,
@@ -133,11 +142,20 @@ export function CameraViewport({
 }: CameraViewportProps) {
   const badgeMeta = getStatusBadgeMeta(lifecycleStatus);
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleVideoFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) onSelectVideoFile(file);
     e.target.value = "";
   };
+
+  const handleImageFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) onSelectImageFile(file);
+    e.target.value = "";
+  };
+
+  const hasVisibleImage = sourceTab === "image" && Boolean(imageUrl) && lifecycleStatus !== "invalid_image";
+  const hasVisibleVideo = sourceTab === "video" && Boolean(videoUrl) && lifecycleStatus !== "video_unreadable";
 
   const showIllustrativeScene =
     demoMode &&
@@ -147,7 +165,8 @@ export function CameraViewport({
     demoStateOverride !== "camera_not_found" &&
     demoStateOverride !== "video_unreadable" &&
     !cameraActive &&
-    !videoUrl;
+    !videoUrl &&
+    !imageUrl;
 
   return (
     <section
@@ -188,6 +207,20 @@ export function CameraViewport({
           >
             <Video className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             <span>Video có sẵn</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sourceTab === "image"}
+            onClick={() => onChangeSourceTab("image")}
+            className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+              sourceTab === "image"
+                ? "bg-[#2DD4BF] text-[#0B1220]"
+                : "text-[#94A3B8] hover:text-[#F1F5F9]"
+            }`}
+          >
+            <ImageIcon className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            <span>Ảnh tĩnh</span>
           </button>
         </div>
 
@@ -237,7 +270,20 @@ export function CameraViewport({
               <input
                 type="file"
                 accept="video/*"
-                onChange={handleFileChange}
+                onChange={handleVideoFileChange}
+                className="sr-only"
+              />
+            </label>
+          )}
+
+          {sourceTab === "image" && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#2DD4BF] px-3.5 py-1.5 text-sm font-semibold text-[#0B1220] hover:bg-[#5EEAD4]">
+              <Upload className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              <span>Chọn ảnh (JPG/PNG)</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleImageFileChange}
                 className="sr-only"
               />
             </label>
@@ -322,11 +368,21 @@ export function CameraViewport({
           }`}
         />
 
+        {/* Uploaded static image */}
+        {hasVisibleImage && imageUrl && (
+          <img
+            src={imageUrl}
+            alt={imageFileName ?? "Ảnh tĩnh đầu vào"}
+            onError={onImageError}
+            className="h-full w-full object-contain"
+          />
+        )}
+
         {/* Illustrative prototype canvas */}
         {showIllustrativeScene && <IllustrativePortraitScene scene={demoScene} />}
 
         {/* Bounding boxes overlay */}
-        {(cameraActive || (sourceTab === "video" && Boolean(videoUrl)) || showIllustrativeScene) && (
+        {(cameraActive || hasVisibleVideo || hasVisibleImage || showIllustrativeScene) && (
           <FaceOverlayCanvas
             frameWidth={frameWidth}
             frameHeight={frameHeight}
@@ -338,11 +394,12 @@ export function CameraViewport({
         )}
 
         {/* Non-streaming placeholder / error overlays */}
-        {!cameraActive && !showIllustrativeScene && !(sourceTab === "video" && videoUrl && lifecycleStatus !== "video_unreadable") && (
+        {!cameraActive && !showIllustrativeScene && !hasVisibleVideo && !hasVisibleImage && (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
             {lifecycleStatus === "permission_denied" ||
             lifecycleStatus === "camera_not_found" ||
             lifecycleStatus === "video_unreadable" ||
+            lifecycleStatus === "invalid_image" ||
             lifecycleStatus === "missing_checkpoint" ? (
               <div className="max-w-md space-y-2.5">
                 <AlertCircle
@@ -366,7 +423,7 @@ export function CameraViewport({
                   Mất kết nối dịch vụ suy luận
                 </div>
                 <p className="text-sm text-[#94A3B8]">
-                  Bạn vẫn có thể bật camera hoặc chọn video để xem trước hình ảnh cục bộ.
+                  Bạn vẫn có thể bật camera, chọn video hoặc tải ảnh để xem trước cục bộ.
                 </p>
               </div>
             ) : (
@@ -377,8 +434,14 @@ export function CameraViewport({
                     strokeWidth={1.5}
                     aria-hidden="true"
                   />
-                ) : (
+                ) : sourceTab === "video" ? (
                   <Video
+                    className="mx-auto h-9 w-9 text-[#94A3B8]"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ImageIcon
                     className="mx-auto h-9 w-9 text-[#94A3B8]"
                     strokeWidth={1.5}
                     aria-hidden="true"
@@ -389,12 +452,16 @@ export function CameraViewport({
                     ? lifecycleStatus === "requesting_permission"
                       ? "Đang xin quyền truy cập camera..."
                       : "Bật camera để bắt đầu"
-                    : "Chọn một tệp video để phát và thử nghiệm"}
+                    : sourceTab === "video"
+                      ? "Chọn một tệp video để phát và thử nghiệm"
+                      : "Chọn một ảnh khuôn mặt (JPG/PNG) để phân tích"}
                 </div>
                 <p className="text-xs text-[#94A3B8]">
                   {sourceTab === "webcam"
                     ? "Trình duyệt chỉ hỏi quyền camera sau khi bạn bấm nút Bật camera. Không lưu ảnh camera mặc định."
-                    : "Hỗ trợ xem trước MP4/WebM ngay cả khi chưa kết nối mô hình suy luận."}
+                    : sourceTab === "video"
+                      ? "Hỗ trợ xem trước MP4/WebM ngay cả khi chưa kết nối mô hình suy luận."
+                      : "Tự động phát hiện 1 hoặc nhiều khuôn mặt (kèm chế độ mở rộng tầm xa cho ảnh nhóm/ảnh chụp xa)."}
                 </p>
               </div>
             )}
@@ -402,7 +469,7 @@ export function CameraViewport({
         )}
 
         {/* Corner warning overlay when checkpoint missing / loading while stream is visible */}
-        {(cameraActive || (sourceTab === "video" && videoUrl)) &&
+        {(cameraActive || hasVisibleVideo || hasVisibleImage) &&
           (lifecycleStatus === "missing_checkpoint" ||
             lifecycleStatus === "invalid_image" ||
             lifecycleStatus === "loading_model" ||
@@ -413,6 +480,16 @@ export function CameraViewport({
             </div>
           )}
       </div>
+
+      {/* Static image metadata strip */}
+      {sourceTab === "image" && imageFileName && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#253349] bg-[#0B1220] px-3.5 py-2 text-xs text-[#94A3B8]">
+          <div className="truncate">
+            Ảnh đang phân tích: <span className="text-[#F1F5F9]">{imageFileName}</span>
+          </div>
+          <span className="text-[11px]">Đổi mô hình hoặc TTA ở khung bên phải để phân tích lại ngay</span>
+        </div>
+      )}
 
       {/* Video timeline controls */}
       {sourceTab === "video" && videoUrl && (
@@ -465,7 +542,7 @@ export function CameraViewport({
           <div>
             <span className="text-[#94A3B8]">Số khuôn mặt: </span>
             <span className="tabular-nums font-semibold text-[#F1F5F9]">
-              {cameraActive || (sourceTab === "video" && videoUrl) || showIllustrativeScene
+              {cameraActive || hasVisibleVideo || hasVisibleImage || showIllustrativeScene
                 ? faces.length
                 : "—"}
             </span>

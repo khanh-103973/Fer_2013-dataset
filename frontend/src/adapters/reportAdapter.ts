@@ -156,6 +156,14 @@ export function normalizeMetricsJson(
     labels,
     preprocessing: {
       img_size: toFiniteNumberOrNull(preprocessingRaw.img_size),
+      mode:
+        typeof preprocessingRaw.mode === "string" && preprocessingRaw.mode.trim()
+          ? preprocessingRaw.mode.trim()
+          : typeof preprocessingRaw.clahe === "boolean"
+            ? preprocessingRaw.clahe
+              ? "lab_clahe"
+              : "rgb"
+            : null,
       clahe: typeof preprocessingRaw.clahe === "boolean" ? preprocessingRaw.clahe : null,
       gamma: typeof preprocessingRaw.gamma === "boolean" ? preprocessingRaw.gamma : null,
     },
@@ -270,8 +278,11 @@ export function evaluateComparisonBasis(
     };
   }
 
+  const modeA = runA.preprocessing.mode ?? (runA.preprocessing.clahe ? "lab_clahe" : "rgb");
+  const modeB = runB.preprocessing.mode ?? (runB.preprocessing.clahe ? "lab_clahe" : "rgb");
   const sameTrainingRecipe =
     runA.model === runB.model &&
+    modeA === modeB &&
     runA.preprocessing.clahe === runB.preprocessing.clahe &&
     runA.preprocessing.gamma === runB.preprocessing.gamma &&
     runA.preprocessing.img_size === runB.preprocessing.img_size;

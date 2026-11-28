@@ -106,6 +106,25 @@ describe("reportAdapter", () => {
     const validTta = evaluateComparisonBasis(resnetTest, ttaSameSha);
     expect(validTta.comparable).toBe(true);
     expect(validTta.mode).toBe("inference_ablation");
+
+    // Different preprocessing modes (rgb vs hsv_hist) with both clahe=false are distinct recipes
+    const hsvHistReport = normalizeMetricsJson(
+      {
+        checkpoint: "weights/cnn_hsv_hist_30ep/best_emotion_model.pth",
+        checkpoint_sha256: "hsv-sha",
+        model: "cnn",
+        initialization: "random",
+        split: "test",
+        preprocessing: { img_size: 224, mode: "hsv_hist", clahe: false, gamma: false },
+        horizontal_flip_tta: true,
+        conditions: { clean: { samples: 70, accuracy: 0.6, macro_f1: 0.56, per_class: {}, confusion_matrix: [] } },
+      },
+      { id: "test_cnn_hsv_hist", origin: "demo_fixture" }
+    );
+    expect(hsvHistReport.preprocessing.mode).toBe("hsv_hist");
+    const baselineVsHsv = evaluateComparisonBasis(baselineTest, hsvHistReport);
+    expect(baselineVsHsv.comparable).toBe(true);
+    expect(baselineVsHsv.mode).toBe("architecture_or_training");
   });
 });
 

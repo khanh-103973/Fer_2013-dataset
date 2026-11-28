@@ -11,6 +11,28 @@ export function getApiBaseUrl(): string {
   return (raw ?? "").trim().replace(/\/+$/, "");
 }
 
+export function formatPreprocessModeLabel(
+  mode: string | null | undefined,
+  clahe: boolean | null | undefined
+): string {
+  switch (mode) {
+    case "lab_clahe":
+      return "LAB CLAHE (kênh L)";
+    case "hsv_hist":
+      return "HSV Histogram (kênh V)";
+    case "hsv_clahe":
+      return "HSV CLAHE (kênh V)";
+    case "rgb_hist":
+      return "RGB Histogram";
+    case "rgb":
+      return "RGB gốc";
+    default:
+      if (clahe === true) return "LAB CLAHE (kênh L)";
+      if (clahe === false) return "RGB gốc";
+      return "—";
+  }
+}
+
 export const DISCONNECTED_CAPABILITIES: InferenceCapabilities = {
   connected: false,
   models: {
@@ -18,11 +40,12 @@ export const DISCONNECTED_CAPABILITIES: InferenceCapabilities = {
       arch: "cnn",
       label: "CNN tự thiết kế",
       available: false,
-      weightsPath: "weights/cnn_scratch/best_emotion_model.pth",
+      weightsPath: "weights/cnn_clahe_only_30ep/best_emotion_model.pth",
       initialization: "random",
       sha256: null,
       preprocessing: {
         img_size: 224,
+        mode: "lab_clahe",
         clahe: true,
         gamma: false,
         grayscale: true,
@@ -38,6 +61,7 @@ export const DISCONNECTED_CAPABILITIES: InferenceCapabilities = {
       sha256: null,
       preprocessing: {
         img_size: 224,
+        mode: "lab_clahe",
         clahe: true,
         gamma: false,
         grayscale: true,
@@ -86,6 +110,14 @@ export async function fetchInferenceHealth(
         sha256: typeof m.sha256 === "string" ? m.sha256 : null,
         preprocessing: {
           img_size: typeof pre.img_size === "number" ? pre.img_size : 224,
+          mode:
+            typeof pre.mode === "string"
+              ? pre.mode
+              : typeof pre.clahe === "boolean"
+                ? pre.clahe
+                  ? "lab_clahe"
+                  : "rgb"
+                : null,
           clahe: typeof pre.clahe === "boolean" ? pre.clahe : true,
           gamma: typeof pre.gamma === "boolean" ? pre.gamma : false,
           grayscale: typeof pre.grayscale === "boolean" ? pre.grayscale : true,
@@ -132,6 +164,7 @@ export interface PredictFrameParams {
   smoothingAlpha: number;
   minConfidence: number;
   sourceSessionId: string;
+  fullRangeFallback?: boolean;
   baseUrlOverride?: string;
 }
 
@@ -156,6 +189,7 @@ export async function predictSingleFrame(
       smoothing_alpha: params.smoothingAlpha,
       min_confidence: params.minConfidence,
       session_id: params.sourceSessionId,
+      full_range_fallback: Boolean(params.fullRangeFallback),
     }),
   });
 

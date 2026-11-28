@@ -59,6 +59,12 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   const [videoDuration, setVideoDuration] = useState(0);
   const [videoUnreadable, setVideoUnreadable] = useState(false);
 
+  // Static image state
+  const [imageFileName, setImageFileName] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
+  const [imageNaturalSize, setImageNaturalSize] = useState<{ w: number; h: number } | null>(null);
+
   // Inference state (single in-flight request)
   const inFlightRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -190,13 +196,20 @@ export function DemoPage({ demoMode }: DemoPageProps) {
     };
   }, [videoUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
+    };
+  }, [imageUrl]);
+
   const handleChangeSourceTab = (nextTab: InputSourceTab) => {
     if (nextTab === sourceTab) return;
     cancelInFlightInference();
-    if (nextTab === "video") {
+    if (nextTab !== "webcam") {
       stopCameraTracks();
       setCameraErrorStatus(null);
-    } else {
+    }
+    if (nextTab !== "video") {
       if (videoRef.current) {
         videoRef.current.pause();
       }
@@ -299,6 +312,55 @@ export function DemoPage({ demoMode }: DemoPageProps) {
     setVideoUnreadable(false);
   };
 
+  const handleSelectImageFile = (file: File) => {
+    cancelInFlightInference();
+    stopCameraTracks();
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    const objectUrl = URL.createObjectURL(file);
+    setImageFileName(file.name);
+    setImageUrl(objectUrl);
+    setImageDataUrl(null);
+    setImageNaturalSize(null);
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        setApiErrorStatus("invalid_image");
+        setApiErrorMessage("Không đọc được tệp ảnh. Hãy chọn ảnh JPG/PNG hợp lệ.");
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 960;
+        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
+        const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          setImageDataUrl(reader.result as string);
+          setImageNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        setImageNaturalSize({ w: targetW, h: targetH });
+        setImageDataUrl(canvas.toDataURL("image/jpeg", 0.9));
+      };
+      img.onerror = () => {
+        setApiErrorStatus("invalid_image");
+        setApiErrorMessage("Tệp ảnh bị lỗi hoặc không đúng định dạng hình ảnh.");
+      };
+      img.src = reader.result;
+    };
+    reader.onerror = () => {
+      setApiErrorStatus("invalid_image");
+      setApiErrorMessage("Không thể đọc tệp ảnh đã chọn.");
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleToggleVideoPlay = () => {
     const video = videoRef.current;
     if (!video || videoUnreadable) return;
@@ -357,8 +419,9 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         captureCanvasRef.current = document.createElement("canvas");
       }
       const canvas = captureCanvasRef.current;
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
+      const scale = Math.min(1, 640 / Math.max(1, video.videoWidth));
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
       const ctx = canvas.getContext("2d");
       if (!ctx) {
         timerId = window.setTimeout(tick, 120);
@@ -374,7 +437,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         let imageDataUrl: string;
         try {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          imageDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+          imageDataUrl = canvas.toDataURL("image/jpeg", 0.8);
         } catch {
           throw new Error("INVALID_IMAGE");
         }
@@ -387,6 +450,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
             smoothingAlpha,
             minConfidence,
             sourceSessionId: sessionIdRef.current,
+            fullRangeFallback: sourceTab === "video",
           },
           controller.signal
         );
@@ -395,8 +459,8 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         setApiErrorStatus(null);
         setApiErrorMessage("");
         setInferenceResult(res);
-        setMeasuredLatency(res.latencyMs ?? elapsed);
-        setMeasuredFps(res.fps ?? (elapsed > 0 ? 1000 / elapsed : null));
+        setMeasuredLatency(elapsed);
+        setMeasuredFps(elapsed > 0 ? 1000 / (elapsed + 40) : null);
 
         // Clear stale face selection or reset to first face if missing
         setSelectedFaceId((prev) => {
@@ -425,7 +489,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         window.clearTimeout(timeout);
         if (abortControllerRef.current === controller) inFlightRef.current = false;
         if (!cancelled) {
-          timerId = window.setTimeout(tick, 80);
+          timerId = window.setTimeout(tick, 40);
         }
       }
     };
@@ -448,6 +512,86 @@ export function DemoPage({ demoMode }: DemoPageProps) {
     smoothingAlpha,
     minConfidence,
     effectiveCapabilities,
+    sourceTab,
+  ]);
+
+  // Single-shot inference for uploaded static image (re-runs when model/options change)
+  useEffect(() => {
+    if (demoMode || sourceTab !== "image" || !imageDataUrl || !effectiveCapabilities.connected) {
+      return;
+    }
+    if (!effectiveCapabilities.models[selectedModel].available) {
+      setApiErrorStatus("missing_checkpoint");
+      setApiErrorMessage(
+        `Không tìm thấy checkpoint cho mô hình ${effectiveCapabilities.models[selectedModel].label}.`
+      );
+      setInferenceResult(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 20000);
+    const started = performance.now();
+
+    predictSingleFrame(
+      {
+        imageDataUrl,
+        model: selectedModel,
+        tta,
+        emotionThreshold,
+        smoothingAlpha: 1.0,
+        minConfidence,
+        sourceSessionId: "static-image",
+        fullRangeFallback: true,
+      },
+      controller.signal
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const elapsed = performance.now() - started;
+        setApiErrorStatus(null);
+        setApiErrorMessage("");
+        setInferenceResult(res);
+        setMeasuredLatency(res.latencyMs ?? elapsed);
+        setMeasuredFps(null);
+        setSelectedFaceId(res.faces.length > 0 ? res.faces[0].id : null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : "";
+        if (msg === "MISSING_CHECKPOINT") {
+          setApiErrorStatus("missing_checkpoint");
+          setApiErrorMessage("Thiếu tệp trọng số (.pth) cho mô hình đã chọn.");
+        } else if (msg === "INVALID_IMAGE") {
+          setApiErrorStatus("invalid_image");
+          setApiErrorMessage("Không đọc được ảnh tải lên. Hãy chọn ảnh JPG/PNG khác.");
+        } else {
+          setApiErrorStatus("service_disconnected");
+          setApiErrorMessage(
+            controller.signal.aborted
+              ? "API chưa trả kết quả sau 20 giây."
+              : "Yêu cầu suy luận thất bại. Kiểm tra dịch vụ Python."
+          );
+        }
+        setInferenceResult(null);
+        setSelectedFaceId(null);
+      })
+      .finally(() => window.clearTimeout(timeout));
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [
+    demoMode,
+    sourceTab,
+    imageDataUrl,
+    selectedModel,
+    tta,
+    emotionThreshold,
+    minConfidence,
+    effectiveCapabilities,
   ]);
 
   // Determine displayed inference payload (live vs demo prototype fixture)
@@ -455,6 +599,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
     demoMode &&
     !cameraActive &&
     !(sourceTab === "video" && videoUrl) &&
+    !(sourceTab === "image" && imageUrl) &&
     demoStateOverride === null;
 
   const activeFrameResult = useDemoFixtureFrame
@@ -489,14 +634,18 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   } else if (apiErrorStatus) {
     lifecycleStatus = apiErrorStatus;
     statusMessage = apiErrorMessage;
-  } else if (!demoMode && !effectiveCapabilities.connected && (cameraActive || (sourceTab === "video" && videoUrl))) {
+  } else if (
+    !demoMode &&
+    !effectiveCapabilities.connected &&
+    (cameraActive || (sourceTab === "video" && videoUrl) || (sourceTab === "image" && imageUrl))
+  ) {
     lifecycleStatus = "service_disconnected";
     statusMessage = "Chưa kết nối mô hình. Đang hiển thị xem trước hình ảnh cục bộ.";
   } else if (
     !demoMode &&
     effectiveCapabilities.connected &&
     !effectiveCapabilities.models[selectedModel].available &&
-    (cameraActive || (sourceTab === "video" && videoUrl))
+    (cameraActive || (sourceTab === "video" && videoUrl) || (sourceTab === "image" && imageUrl))
   ) {
     lifecycleStatus = "missing_checkpoint";
     statusMessage = `Thiếu checkpoint cho ${effectiveCapabilities.models[selectedModel].label}.`;
@@ -509,7 +658,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         activeFrameResult.faces[0];
       lifecycleStatus = primaryFace.uncertain ? "uncertain" : "detecting";
     }
-  } else if (cameraActive || (sourceTab === "video" && videoPlaying)) {
+  } else if (cameraActive || (sourceTab === "video" && videoPlaying) || (sourceTab === "image" && Boolean(imageUrl))) {
     lifecycleStatus = "detecting";
   }
 
@@ -530,11 +679,11 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   const displayedLabels = activeFrameResult?.labels ?? [...DEFAULT_EMOTION_ORDER];
   const displayedFrameW =
     activeFrameResult?.frameWidth ??
-    videoRef.current?.videoWidth ??
+    (sourceTab === "image" ? imageNaturalSize?.w : videoRef.current?.videoWidth) ??
     960;
   const displayedFrameH =
     activeFrameResult?.frameHeight ??
-    videoRef.current?.videoHeight ??
+    (sourceTab === "image" ? imageNaturalSize?.h : videoRef.current?.videoHeight) ??
     540;
 
   const displayedFps = useDemoFixtureFrame
@@ -608,6 +757,13 @@ export function DemoPage({ demoMode }: DemoPageProps) {
               setVideoUnreadable(true);
               cancelInFlightInference();
             }}
+            imageFileName={imageFileName}
+            imageUrl={imageUrl}
+            onSelectImageFile={handleSelectImageFile}
+            onImageError={() => {
+              setApiErrorStatus("invalid_image");
+              setApiErrorMessage("Không thể hiển thị ảnh đã chọn.");
+            }}
             frameWidth={displayedFrameW}
             frameHeight={displayedFrameH}
             faces={displayedFaces}
@@ -629,6 +785,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
             isActiveSource={
               cameraActive ||
               (sourceTab === "video" && Boolean(videoUrl)) ||
+              (sourceTab === "image" && Boolean(imageUrl)) ||
               useDemoFixtureFrame
             }
             serviceConnected={effectiveCapabilities.connected}

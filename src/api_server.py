@@ -6,13 +6,15 @@ without altering existing CLI commands (`train`, `evaluate`, `inference`).
 
 import argparse
 import base64
+from collections import OrderedDict
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import threading
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import cv2
 import mediapipe as mp
@@ -36,12 +38,18 @@ MODEL_DISPLAY_LABELS = {
 
 DEFAULT_CNN_WEIGHTS_CANDIDATES = (
     Path("weights/cnn_clahe_only_30ep/best_emotion_model.pth"),
+    Path("weights/cnn_hsv_hist_30ep/best_emotion_model.pth"),
     Path("weights/cnn_scratch/best_emotion_model.pth"),
 )
 
+MAX_REQUEST_BYTES = 8 * 1024 * 1024  # 8 MiB payload limit
+MAX_SMOOTHERS = 32
+MAX_DETECTORS = 4
+LOCALHOST_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", re.IGNORECASE)
+
 
 def resolve_default_cnn_weights(root: Optional[Path] = None) -> Path:
-    """Prefer the validation-selected CNN CLAHE-only checkpoint; fall back to cnn_scratch."""
+    """Prefer the validation-selected CNN checkpoint; fall back cleanly to available variants."""
     for candidate in DEFAULT_CNN_WEIGHTS_CANDIDATES:
         resolved = (root / candidate) if root is not None else candidate
         if resolved.is_file():
@@ -50,11 +58,15 @@ def resolve_default_cnn_weights(root: Optional[Path] = None) -> Path:
 
 
 def compute_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 class InferenceRegistry:
-    """Thread-safe model, checkpoint metadata, and per-session smoother store."""
+    """Thread-safe model, checkpoint metadata, bounded detector and per-session smoother store."""
 
     def __init__(
         self,
@@ -78,8 +90,9 @@ class InferenceRegistry:
         self._models: Dict[str, torch.nn.Module] = {}
         self._configs: Dict[str, dict] = {}
         self._transforms: Dict[str, object] = {}
-        self._detectors: Dict[float, object] = {}
-        self._smoothers: Dict[str, FaceSmoother] = {}
+        self._sha_cache: Dict[Path, Tuple[int, int, str]] = {}
+        self._detectors: "OrderedDict[Tuple[int, float], object]" = OrderedDict()
+        self._smoothers: "OrderedDict[str, FaceSmoother]" = OrderedDict()
         self._inspect_checkpoints()
 
     def _inspect_checkpoints(self):
@@ -92,30 +105,43 @@ class InferenceRegistry:
             )
             self._configs[arch] = config
 
+    def _get_cached_sha256(self, path: Path) -> Optional[str]:
+        if not path.is_file():
+            self._sha_cache.pop(path, None)
+            return None
+        stat = path.stat()
+        cached = self._sha_cache.get(path)
+        if cached is not None and cached[0] == stat.st_size and cached[1] == stat.st_mtime_ns:
+            return cached[2]
+        digest = compute_sha256(path)
+        self._sha_cache[path] = (stat.st_size, stat.st_mtime_ns, digest)
+        return digest
+
     def get_health_payload(self) -> dict:
         models_meta = {}
-        for arch, path in self.weight_paths.items():
-            cfg = self._configs.get(arch, {})
-            available = path.is_file()
-            sha = compute_sha256(path) if available else None
-            preprocess_mode = preprocess_mode_from_config(cfg)
-            models_meta[arch] = {
-                "label": MODEL_DISPLAY_LABELS[arch],
-                "available": available,
-                "weights_path": str(path),
-                "initialization": cfg.get("initialization", "random" if available else "untrained"),
-                "sha256": sha,
-                "preprocessing": {
-                    "img_size": int(cfg.get("img_size", 224)),
-                    "mode": preprocess_mode,
-                    "clahe": preprocess_mode in {"lab_clahe", "hsv_clahe"},
-                    "gamma": bool(cfg.get("use_gamma", False)),
-                    "grayscale": self.grayscale,
-                },
-            }
+        with self._lock:
+            for arch, path in self.weight_paths.items():
+                cfg = self._configs.get(arch, {})
+                available = path.is_file()
+                sha = self._get_cached_sha256(path) if available else None
+                preprocess_mode = preprocess_mode_from_config(cfg)
+                models_meta[arch] = {
+                    "label": MODEL_DISPLAY_LABELS[arch],
+                    "available": available,
+                    "weights_path": str(path),
+                    "initialization": cfg.get("initialization", "random" if available else "untrained"),
+                    "sha256": sha,
+                    "preprocessing": {
+                        "img_size": int(cfg.get("img_size", 224)),
+                        "mode": preprocess_mode,
+                        "clahe": preprocess_mode in {"lab_clahe", "hsv_clahe"},
+                        "gamma": bool(cfg.get("use_gamma", False)),
+                        "grayscale": self.grayscale,
+                    },
+                }
         return {
             "status": "ok",
-            "version": "1.0.0",
+            "version": "1.1.0",
             "device": str(self.device),
             "models": models_meta,
             "supports_tta": True,
@@ -147,21 +173,37 @@ class InferenceRegistry:
             self._transforms[arch] = build_inference_transform(img_size)
         return self._models[arch], self._transforms[arch], self._configs.get(arch, {})
 
-    def _get_detector(self, min_confidence: float):
-        key = round(float(min_confidence), 2)
-        if key not in self._detectors:
-            self._detectors[key] = mp.solutions.face_detection.FaceDetection(
-                model_selection=0, min_detection_confidence=key
-            )
-        return self._detectors[key]
+    def _get_detector(self, min_confidence: float, model_selection: int = 0):
+        key = (model_selection, round(float(min_confidence), 2))
+        if key in self._detectors:
+            self._detectors.move_to_end(key)
+            return self._detectors[key]
+        detector = mp.solutions.face_detection.FaceDetection(
+            model_selection=model_selection, min_detection_confidence=key[1]
+        )
+        self._detectors[key] = detector
+        while len(self._detectors) > MAX_DETECTORS:
+            _, evicted = self._detectors.popitem(last=False)
+            close_fn = getattr(evicted, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+        return detector
 
     def _get_smoother(self, session_key: str, alpha: float) -> Optional[FaceSmoother]:
         if alpha >= 1.0:
+            self._smoothers.pop(session_key, None)
             return None
         smoother = self._smoothers.get(session_key)
         if smoother is None or abs(smoother.alpha - alpha) > 1e-6:
             smoother = FaceSmoother(alpha=alpha)
             self._smoothers[session_key] = smoother
+        else:
+            self._smoothers.move_to_end(session_key)
+        while len(self._smoothers) > MAX_SMOOTHERS:
+            self._smoothers.popitem(last=False)
         return smoother
 
     def predict(
@@ -173,14 +215,26 @@ class InferenceRegistry:
         smoothing_alpha: float,
         min_confidence: float,
         session_id: str,
+        full_range_fallback: bool = False,
     ) -> dict:
         if arch not in self.weight_paths:
             raise ValueError(f"Unsupported model: {arch}")
+        if not (0.0 <= emotion_threshold <= 1.0):
+            raise ValueError("emotion_threshold must be between 0 and 1")
+        if not (0.0 < smoothing_alpha <= 1.0):
+            raise ValueError("smoothing_alpha must be in (0, 1]")
+        if not (0.0 < min_confidence <= 1.0):
+            raise ValueError("min_confidence must be in (0, 1]")
 
         started = time.perf_counter()
         with self._lock:
             model, transform, cfg = self._get_model_and_transform(arch)
-            detector = self._get_detector(min_confidence)
+            detector = self._get_detector(min_confidence, model_selection=0)
+            fallback_detector = (
+                self._get_detector(min_confidence, model_selection=1)
+                if full_range_fallback
+                else None
+            )
             smoother = self._get_smoother(f"{session_id}:{arch}", smoothing_alpha)
             preprocess_mode = preprocess_mode_from_config(cfg)
             use_clahe = preprocess_mode in {"lab_clahe", "hsv_clahe"}
@@ -198,6 +252,7 @@ class InferenceRegistry:
                 use_gamma=use_gamma,
                 use_clahe=use_clahe,
                 preprocess_mode=preprocess_mode,
+                fallback_detector=fallback_detector,
             )
 
         elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -249,22 +304,26 @@ def decode_base64_frame(image_base64: str) -> np.ndarray:
 
 def create_handler(registry: InferenceRegistry):
     class FerApiHandler(BaseHTTPRequestHandler):
+        def _send_cors_headers(self):
+            origin = self.headers.get("Origin", "")
+            if origin and LOCALHOST_ORIGIN_RE.match(origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
         def _send_json(self, status_code: int, payload: dict):
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self._send_cors_headers()
             self.end_headers()
             self.wfile.write(body)
 
         def do_OPTIONS(self):
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self._send_cors_headers()
             self.end_headers()
 
         def do_GET(self):
@@ -281,6 +340,15 @@ def create_handler(registry: InferenceRegistry):
                 content_len = int(self.headers.get("Content-Length", "0"))
                 if content_len <= 0:
                     raise ValueError("Missing request body")
+                if content_len > MAX_REQUEST_BYTES:
+                    self._send_json(
+                        413,
+                        {
+                            "error": "PAYLOAD_TOO_LARGE",
+                            "detail": f"Request exceeds {MAX_REQUEST_BYTES // (1024 * 1024)} MiB limit",
+                        },
+                    )
+                    return
                 self.connection.settimeout(10)
                 raw_body = self.rfile.read(content_len)
                 req = json.loads(raw_body.decode("utf-8"))
@@ -299,6 +367,7 @@ def create_handler(registry: InferenceRegistry):
                     smoothing_alpha=float(req.get("smoothing_alpha", 0.4)),
                     min_confidence=float(req.get("min_confidence", 0.6)),
                     session_id=str(req.get("session_id", "default")),
+                    full_range_fallback=bool(req.get("full_range_fallback", False)),
                 )
                 self._send_json(200, result)
             except FileNotFoundError as exc:
@@ -320,7 +389,7 @@ def main():
     parser.add_argument(
         "--cnn_weights",
         default=None,
-        help="Mặc định ưu tiên weights/cnn_clahe_only_30ep/best_emotion_model.pth, fallback weights/cnn_scratch/best_emotion_model.pth",
+        help="Mặc định ưu tiên weights/cnn_clahe_only_30ep/best_emotion_model.pth, fallback cnn_hsv_hist_30ep / cnn_scratch",
     )
     parser.add_argument("--resnet50_weights", default="weights/resnet50_scratch/best_emotion_model.pth")
     parser.add_argument("--device", default="")

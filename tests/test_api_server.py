@@ -15,6 +15,8 @@ import torch
 
 from src.api_server import (
     InferenceRegistry,
+    MAX_REQUEST_BYTES,
+    MAX_SMOOTHERS,
     create_handler,
     decode_base64_frame,
     resolve_default_cnn_weights,
@@ -123,6 +125,77 @@ class ApiServerChecks(unittest.TestCase):
             self.assertEqual(len(result["faces"]), 1)
             self.assertTrue(result["faces"][0]["uncertain"])
             self.assertEqual(len(result["faces"][0]["probabilities"]), 7)
+
+    def test_security_limits_cors_and_bounded_caches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights_path = root / "cnn" / "best_emotion_model.pth"
+            weights_path.parent.mkdir(parents=True)
+            weights_path.write_bytes(b"checkpoint-bytes")
+
+            registry = InferenceRegistry(
+                cnn_weights=weights_path,
+                resnet50_weights=root / "resnet" / "best_emotion_model.pth",
+                device=torch.device("cpu"),
+            )
+
+            # Bounded smoother cache prevents unbounded session leaks
+            for i in range(MAX_SMOOTHERS + 10):
+                registry._get_smoother(f"session-{i}", 0.4)
+            self.assertEqual(len(registry._smoothers), MAX_SMOOTHERS)
+
+            # SHA-256 is cached across repeated /api/health calls
+            with patch("src.api_server.compute_sha256", return_value="deadbeef") as hasher:
+                first = registry.get_health_payload()
+                second = registry.get_health_payload()
+                self.assertEqual(first["models"]["cnn"]["sha256"], "deadbeef")
+                self.assertEqual(second["models"]["cnn"]["sha256"], "deadbeef")
+                hasher.assert_called_once()
+
+            # Parameter range validation
+            frame = np.full((32, 32, 3), 90, dtype=np.uint8)
+            with self.assertRaises(ValueError):
+                registry.predict(frame, "cnn", False, 1.5, 0.4, 0.6, "s")
+            with self.assertRaises(ValueError):
+                registry.predict(frame, "cnn", False, 0.45, 0.0, 0.6, "s")
+
+            # HTTP CORS + 413 payload limit
+            with ThreadingHTTPServer(("127.0.0.1", 0), create_handler(registry)) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        conn.request("GET", "/api/health", headers={"Origin": "http://localhost:5173"})
+                        res = conn.getresponse()
+                        self.assertEqual(res.status, 200)
+                        self.assertEqual(res.getheader("Access-Control-Allow-Origin"), "http://localhost:5173")
+                        res.read()
+                    finally:
+                        conn.close()
+
+                    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        conn.request("GET", "/api/health", headers={"Origin": "https://evil.example"})
+                        res = conn.getresponse()
+                        self.assertEqual(res.status, 200)
+                        self.assertIsNone(res.getheader("Access-Control-Allow-Origin"))
+                        res.read()
+                    finally:
+                        conn.close()
+
+                    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        conn.putrequest("POST", "/api/predict")
+                        conn.putheader("Content-Length", str(MAX_REQUEST_BYTES + 1))
+                        conn.endheaders()
+                        res = conn.getresponse()
+                        self.assertEqual((res.status, json.load(res)["error"]), (413, "PAYLOAD_TOO_LARGE"))
+                    finally:
+                        conn.close()
+                finally:
+                    server.shutdown()
+                    thread.join()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import { Cpu, SlidersHorizontal } from "lucide-react";
+import { formatPreprocessModeLabel } from "../../adapters/inferenceAdapter";
 import type { InferenceCapabilities, ModelArch } from "../../types/fer";
 import { StatusBadge } from "../common/StatusBadge";
 
@@ -121,9 +122,9 @@ export function ModelConfigCard({
         {/* Checkpoint preprocessing summary (read from checkpoint config) */}
         <div className="grid grid-cols-2 gap-2 rounded-lg border border-[#253349] bg-[#0B1220] p-3 text-xs">
           <div>
-            <div className="text-[#94A3B8]">CLAHE (kênh L)</div>
+            <div className="text-[#94A3B8]">Tiền xử lý ảnh</div>
             <div className="mt-0.5 font-medium text-[#F1F5F9]">
-              {activeMeta.preprocessing.clahe ? "Bật theo checkpoint" : "Tắt theo checkpoint"}
+              {formatPreprocessModeLabel(activeMeta.preprocessing.mode, activeMeta.preprocessing.clahe)}
             </div>
           </div>
           <div>

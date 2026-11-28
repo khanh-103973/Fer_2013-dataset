@@ -76,11 +76,14 @@ def predict_frame_detections(
     use_gamma: bool = False,
     use_clahe: bool = True,
     preprocess_mode: Optional[str] = None,
+    fallback_detector=None,
 ):
     """Phát hiện khuôn mặt và suy luận xác suất 7 biểu cảm cho một khung hình BGR."""
     h, w, _ = frame.shape
     rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     results = detector.process(rgb_frame)
+    if (not results or not results.detections) and fallback_detector is not None:
+        results = fallback_detector.process(rgb_frame)
 
     boxes, probabilities = [], []
     if results.detections:

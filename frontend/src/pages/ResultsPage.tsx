@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileWarning, FolderOpen } from "lucide-react";
 import {
   evaluateComparisonBasis,
@@ -52,6 +52,7 @@ function fmtDelta(a: number | null | undefined, b: number | null | undefined): {
 export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
   const [staticReports, setStaticReports] = useState<ExperimentReport[]>([]);
   const [uploadedReports, setUploadedReports] = useState<ExperimentReport[]>([]);
+  const uploadedUrlsRef = useRef<string[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [splitFilter, setSplitFilter] = useState<"val" | "test">("test");
@@ -91,13 +92,29 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
   }, [activePool, splitFilter]);
 
   useEffect(() => {
+    uploadedUrlsRef.current = uploadedReports
+      .map((r) => r.learningCurvesUrl)
+      .filter((url): url is string => Boolean(url && url.startsWith("blob:")));
+  }, [uploadedReports]);
+
+  useEffect(() => {
+    return () => {
+      uploadedUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  useEffect(() => {
     if (runsForSplit.length === 0) {
       setRunAId("");
       setRunBId("");
       return;
     }
     if (!runsForSplit.some((r) => r.id === runAId)) {
-      setRunAId(runsForSplit[0].id);
+      const preferred =
+        runsForSplit.find((r) => r.id === "test_cnn_hsv_hist_30ep") ??
+        runsForSplit.find((r) => r.id.includes("_30ep")) ??
+        runsForSplit[0];
+      setRunAId(preferred.id);
     }
     if (runBId && !runsForSplit.some((r) => r.id === runBId)) {
       setRunBId("");
@@ -117,6 +134,11 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
     if (parsed.length === 0) return;
     setUploadedReports((prev) => {
       const ids = new Set(parsed.map((p) => p.id));
+      prev.forEach((item) => {
+        if (ids.has(item.id) && item.learningCurvesUrl?.startsWith("blob:")) {
+          URL.revokeObjectURL(item.learningCurvesUrl);
+        }
+      });
       return [...parsed, ...prev.filter((p) => !ids.has(p.id))];
     });
     const firstSplit = parsed[0].split.toLowerCase();
@@ -145,7 +167,9 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
             Kết quả thực nghiệm
           </h1>
           <p className="mt-1 text-sm text-[#94A3B8]">
-            Đọc và đối chiếu số liệu từ báo cáo đánh giá (`metrics.json` & `per_class.csv`)
+            Đọc và đối chiếu số liệu từ báo cáo đánh giá (
+            <code className="font-mono text-xs text-[#F1F5F9]">metrics.json</code> &amp;{" "}
+            <code className="font-mono text-xs text-[#F1F5F9]">per_class.csv</code>)
           </p>
         </div>
 

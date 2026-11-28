@@ -8,8 +8,8 @@ const METHOD_SECTIONS = [
     icon: SunMedium,
     points: [
       "Ảnh khuôn mặt cắt ra có thể chuyển sang mức xám (3 kênh) khi cấu hình khớp dữ liệu FER2013.",
-      "Nếu checkpoint bật Dynamic Gamma: tự động tính hệ số gamma từ độ sáng trung bình để kéo vùng quá tối hoặc cháy sáng về mức cân bằng.",
-      "Nếu checkpoint bật CLAHE: chuyển sang không gian màu LAB và cân bằng tương phản cục bộ trên kênh độ sáng L (Luminance), giữ nguyên thông tin sắc độ.",
+      "Hỗ trợ 5 chế độ cân bằng chiếu sáng theo từng checkpoint: RGB gốc (Baseline), RGB Histogram (đối chứng), HSV Histogram toàn cục trên kênh V (bất biến mạnh với giảm sáng đều), HSV CLAHE trên kênh V và LAB CLAHE cục bộ lưới 8×8 trên kênh L (giảm sụt hiệu năng khi có bóng che một bên).",
+      "Tùy chọn Dynamic Gamma tự động tính hệ số gamma từ độ sáng trung bình để kéo vùng quá tối hoặc cháy sáng về mức cân bằng.",
       "Sau cùng, ảnh được resize về kích thước huấn luyện (mặc định 224 × 224) và chuẩn hóa mean/std trước khi đưa vào mô hình.",
     ],
   },
@@ -92,29 +92,38 @@ export function MethodsPage() {
       {/* Preprocessing stage reference table (since no real processed before/after images are stored in repo) */}
       <section className="rounded-xl border border-[#253349] bg-[#111C2E] p-5 space-y-3">
         <h2 className="text-base font-semibold text-[#F1F5F9]">
-          Tham số biến đổi ánh sáng mô phỏng trong `src/evaluate.py`
+          Tham số biến đổi ánh sáng mô phỏng trong{" "}
+          <code className="font-mono text-sm text-[#2DD4BF]">src/evaluate.py</code>
         </h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
           <div className="rounded-lg border border-[#253349] bg-[#0B1220] p-3.5">
-            <div className="font-semibold text-[#F1F5F9]">Ảnh gốc (`clean`)</div>
+            <div className="font-semibold text-[#F1F5F9]">
+              Ảnh gốc (<code className="font-mono text-[#2DD4BF]">clean</code>)
+            </div>
             <p className="mt-1 text-[#94A3B8]">
-              Giữ nguyên ảnh đầu vào trước khi qua Dynamic Gamma / CLAHE.
+              Giữ nguyên ảnh đầu vào trước khi qua tiền xử lý ánh sáng (HSV Histogram / LAB CLAHE / Gamma).
             </p>
           </div>
           <div className="rounded-lg border border-[#253349] bg-[#0B1220] p-3.5">
-            <div className="font-semibold text-[#F1F5F9]">Thiếu sáng (`dark`)</div>
+            <div className="font-semibold text-[#F1F5F9]">
+              Thiếu sáng (<code className="font-mono text-[#2DD4BF]">dark</code>)
+            </div>
             <p className="mt-1 text-[#94A3B8]">
               Nhân toàn bộ điểm ảnh với <span className="tabular-nums text-[#F1F5F9]">0,45</span> trước tiền xử lý.
             </p>
           </div>
           <div className="rounded-lg border border-[#253349] bg-[#0B1220] p-3.5">
-            <div className="font-semibold text-[#F1F5F9]">Quá sáng (`bright`)</div>
+            <div className="font-semibold text-[#F1F5F9]">
+              Quá sáng (<code className="font-mono text-[#2DD4BF]">bright</code>)
+            </div>
             <p className="mt-1 text-[#94A3B8]">
               Nhân điểm ảnh với <span className="tabular-nums text-[#F1F5F9]">1,65</span> và cắt về [0, 255].
             </p>
           </div>
           <div className="rounded-lg border border-[#253349] bg-[#0B1220] p-3.5">
-            <div className="font-semibold text-[#F1F5F9]">Bóng đổ (`shadow`)</div>
+            <div className="font-semibold text-[#F1F5F9]">
+              Bóng đổ (<code className="font-mono text-[#2DD4BF]">shadow</code>)
+            </div>
             <p className="mt-1 text-[#94A3B8]">
               Nhân nửa trái khung hình với <span className="tabular-nums text-[#F1F5F9]">0,35</span> để tạo đổ bóng một bên mặt.
             </p>

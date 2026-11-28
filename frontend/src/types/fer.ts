@@ -30,6 +30,7 @@ export interface ModelCheckpointStatus {
   sha256: string | null;
   preprocessing: {
     img_size: number;
+    mode?: string | null;
     clahe: boolean;
     gamma: boolean;
     grayscale: boolean;
@@ -114,6 +115,7 @@ export interface ExperimentReport {
   labels: string[];
   preprocessing: {
     img_size: number | null;
+    mode?: string | null;
     clahe: boolean | null;
     gamma: boolean | null;
   };

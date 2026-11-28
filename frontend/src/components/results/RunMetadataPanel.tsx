@@ -10,6 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { formatPreprocessModeLabel } from "../../adapters/inferenceAdapter";
 import type { ExperimentReport } from "../../types/fer";
 import { StatusBadge } from "../common/StatusBadge";
 
@@ -84,9 +85,9 @@ export function RunMetadataPanel({ run, accentLabel }: RunMetadataPanelProps) {
           </dd>
         </div>
         <div className="rounded-lg border border-[#253349] bg-[#0B1220] p-3">
-          <dt className="text-[#94A3B8]">CLAHE (LAB)</dt>
+          <dt className="text-[#94A3B8]">Tiền xử lý ảnh</dt>
           <dd className="mt-1 font-medium text-[#F1F5F9]">
-            {boolLabel(run.preprocessing.clahe)}
+            {formatPreprocessModeLabel(run.preprocessing.mode, run.preprocessing.clahe)}
           </dd>
         </div>
         <div className="rounded-lg border border-[#253349] bg-[#0B1220] p-3">
@@ -228,7 +229,7 @@ export function RunMetadataPanel({ run, accentLabel }: RunMetadataPanelProps) {
               {run.learningCurvesUrl && (
                 <div className="rounded-lg border border-[#253349] bg-[#0B1220] p-3">
                   <div className="mb-2 text-xs font-medium text-[#94A3B8]">
-                    Ảnh biểu đồ từ báo cáo (`learning_curves.png`)
+                    Ảnh biểu đồ từ báo cáo (<code className="font-mono text-[#F1F5F9]">learning_curves.png</code>)
                   </div>
                   <img
                     src={run.learningCurvesUrl}
