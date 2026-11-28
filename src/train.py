@@ -66,24 +66,29 @@ def calculate_class_weights(labels: list, num_classes: int = 7) -> torch.Tensor:
 
 
 def seed_everything(seed: int) -> None:
-    """Set Python, NumPy, and PyTorch random seeds for reproducibility."""
+    """Set Python, NumPy, PyTorch, and cuDNN deterministic flags for reproducibility."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.set_num_threads(4)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if hasattr(torch.backends, "cudnn"):
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
 
 
-def build_criterion(loss_type: str, train_labels: list, device: torch.device) -> nn.Module:
+def build_criterion(
+    loss_type: str, train_labels: list, device: torch.device, focal_gamma: float = 2.0
+) -> nn.Module:
     """Create the configured classification loss function."""
     class_weights = calculate_class_weights(train_labels, num_classes=7).to(device)
     if loss_type == "weighted_ce":
         logger.info("Using weighted CrossEntropyLoss")
         return nn.CrossEntropyLoss(weight=class_weights)
     if loss_type == "focal":
-        logger.info("Using FocalLoss (alpha=inverse class frequency, gamma=2.0)")
-        return FocalLoss(alpha=class_weights, gamma=2.0)
+        logger.info("Using FocalLoss (alpha=inverse class frequency, gamma=%.2f)", focal_gamma)
+        return FocalLoss(alpha=class_weights, gamma=focal_gamma)
     logger.info("Using standard CrossEntropyLoss")
     return nn.CrossEntropyLoss()
 
@@ -190,12 +195,14 @@ def validate_scratch_resume(config: dict, architecture: str) -> None:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Huấn luyện mô hình nhận diện cảm xúc kháng biến động ánh sáng")
-    parser.add_argument("--data_dir", type=str, default="data", help="Thư mục gốc chứa train/ và val/")
+    parser.add_argument("--data_dir", type=str, default=os.environ.get("FER_DATA_DIR", "data"), help="Thư mục gốc chứa train/ và val/")
     parser.add_argument("--model", choices=["cnn", "resnet50"], default="resnet50")
     parser.add_argument("--epochs", type=int, default=30, help="Số lượng epoch huấn luyện")
     parser.add_argument("--batch_size", type=int, default=32, help="Kích thước batch")
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate khởi tạo")
     parser.add_argument("--weight_decay", type=float, default=1e-2, help="Hệ số suy giảm trọng số AdamW")
+    parser.add_argument("--dropout", type=float, default=0.4, help="Tỷ lệ dropout của tầng phân loại")
+    parser.add_argument("--focal_gamma", type=float, default=2.0, help="Tham số gamma của FocalLoss")
     parser.add_argument("--img_size", type=int, default=224, help="Kích thước ảnh đầu vào")
     parser.add_argument("--loss_type", type=str, choices=["ce", "weighted_ce", "focal"], default="focal")
     parser.add_argument("--no_clahe", action="store_true", help="Không sử dụng CLAHE tiền xử lý")
@@ -313,6 +320,7 @@ def main() -> None:
         num_workers=args.num_workers,
         augmentation=args.augmentation,
         preprocess_mode=preprocess_mode,
+        seed=args.seed,
     )
     val_loader = create_dataloader(
         val_dir,
@@ -323,12 +331,13 @@ def main() -> None:
         use_gamma=args.use_gamma,
         num_workers=args.num_workers,
         preprocess_mode=preprocess_mode,
+        seed=args.seed,
     )
 
-    criterion = build_criterion(args.loss_type, train_labels, device)
+    criterion = build_criterion(args.loss_type, train_labels, device, focal_gamma=args.focal_gamma)
     logger.info("Model: %s; initialization: random (no ImageNet weights)", args.model)
     model = get_emotion_classifier(
-        num_classes=7, dropout_rate=0.4, pretrained=False, architecture=args.model
+        num_classes=7, dropout_rate=args.dropout, pretrained=False, architecture=args.model
     ).to(device)
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
@@ -358,6 +367,7 @@ def main() -> None:
         json.dumps(vars(args), indent=2), encoding="utf-8"
     )
 
+    run_started = time.monotonic()
     logger.info("Starting training from epoch %d to %d", start_epoch, args.epochs)
     for epoch in range(start_epoch, args.epochs + 1):
         started = time.monotonic()
@@ -407,7 +417,8 @@ def main() -> None:
         history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
         logger.info("Saved epoch %d (%.1fs)", epoch, duration)
 
-    logger.info("Training completed.")
+    total_seconds = time.monotonic() - run_started
+    logger.info("Training completed in %.1fs (best Val Acc=%.2f%%).", total_seconds, best_val_acc * 100)
     evaluate_final_test(
         model, best_weights_path, criterion, args, use_clahe, preprocess_mode, best_val_acc, device
     )

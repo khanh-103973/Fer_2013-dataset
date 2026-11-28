@@ -10,6 +10,7 @@ from collections import OrderedDict
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import threading
@@ -384,15 +385,18 @@ def create_handler(registry: InferenceRegistry):
 def main():
     configure_logging()
     parser = argparse.ArgumentParser(description="FER Lab local inference API server")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--host", default=os.environ.get("FER_API_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("FER_API_PORT", "8000")))
     parser.add_argument(
         "--cnn_weights",
-        default=None,
+        default=os.environ.get("FER_CNN_WEIGHTS") or None,
         help="Mặc định ưu tiên weights/cnn_clahe_only_30ep/best_emotion_model.pth, fallback cnn_hsv_hist_30ep / cnn_scratch",
     )
-    parser.add_argument("--resnet50_weights", default="weights/resnet50_scratch/best_emotion_model.pth")
-    parser.add_argument("--device", default="")
+    parser.add_argument(
+        "--resnet50_weights",
+        default=os.environ.get("FER_RESNET50_WEIGHTS") or "weights/resnet50_scratch/best_emotion_model.pth",
+    )
+    parser.add_argument("--device", default=os.environ.get("FER_DEVICE", ""))
     parser.add_argument("--grayscale", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
 

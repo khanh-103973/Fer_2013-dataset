@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, FileWarning, FolderOpen } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileWarning, FolderOpen, X } from "lucide-react";
 import {
   evaluateComparisonBasis,
   loadStaticReports,
@@ -30,6 +30,10 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
   const [uploadedReports, setUploadedReports] = useState<ExperimentReport[]>([]);
   const uploadedUrlsRef = useRef<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [uploadFeedback, setUploadFeedback] = useState<{
+    tone: "error" | "success";
+    message: string;
+  } | null>(null);
 
   const [splitFilter, setSplitFilter] = useState<"val" | "test">("test");
   const [condition, setCondition] = useState<LightingConditionKey>("clean");
@@ -107,7 +111,14 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
 
   const handleUploadFiles = async (files: FileList) => {
     const parsed = await parseUploadedReportFiles(files);
-    if (parsed.length === 0) return;
+    if (parsed.length === 0) {
+      setUploadFeedback({
+        tone: "error",
+        message:
+          "Không tìm thấy tệp metrics.json hợp lệ trong các tệp vừa chọn. Hãy chọn tệp metrics.json hoặc cả thư mục kết quả từ reports/.",
+      });
+      return;
+    }
     setUploadedReports((prev) => {
       const ids = new Set(parsed.map((p) => p.id));
       prev.forEach((item) => {
@@ -122,6 +133,10 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
       setSplitFilter(firstSplit);
     }
     setRunAId(parsed[0].id);
+    setUploadFeedback({
+      tone: "success",
+      message: `Đã nạp thành công ${parsed.length} báo cáo cục bộ (${parsed.map((p) => p.id).join(", ")}).`,
+    });
   };
 
   const condA = runA?.conditions[condition] ?? null;
@@ -177,6 +192,57 @@ export function ResultsPage({ demoMode, onEnableDemoMode }: ResultsPageProps) {
         demoMode={demoMode}
         onEnableDemoMode={onEnableDemoMode}
       />
+
+      {/* Upload feedback banner */}
+      {uploadFeedback && (
+        <div
+          role={uploadFeedback.tone === "error" ? "alert" : "status"}
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            uploadFeedback.tone === "error"
+              ? "border-[#EF4444]/40 bg-[#EF4444]/10 text-[#F1F5F9]"
+              : "border-[#2DD4BF]/40 bg-[#2DD4BF]/10 text-[#F1F5F9]"
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {uploadFeedback.tone === "error" ? (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#2DD4BF]" aria-hidden="true" />
+            )}
+            <span>{uploadFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUploadFeedback(null)}
+            aria-label="Đóng thông báo"
+            className="text-[#94A3B8] hover:text-[#F1F5F9]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Loading skeleton while fetching reports manifest */}
+      {loading && !demoMode && (
+        <section
+          aria-busy="true"
+          aria-label="Đang tải báo cáo thực nghiệm"
+          className="space-y-5 animate-pulse"
+        >
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="h-28 rounded-xl border border-[#253349] bg-[#111C2E] p-5 space-y-3"
+              >
+                <div className="h-3 w-24 rounded bg-[#253349]" />
+                <div className="h-7 w-32 rounded bg-[#253349]" />
+              </div>
+            ))}
+          </div>
+          <div className="h-64 rounded-xl border border-[#253349] bg-[#111C2E]" />
+        </section>
+      )}
 
       {/* Empty state: no reports loaded */}
       {!loading && runsForSplit.length === 0 && (

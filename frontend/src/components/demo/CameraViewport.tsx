@@ -5,6 +5,7 @@ import {
   CameraOff,
   FlipHorizontal2,
   Image as ImageIcon,
+  Loader2,
   Pause,
   Play,
   Upload,
@@ -49,6 +50,7 @@ interface CameraViewportProps {
   onVideoError: () => void;
   imageFileName: string | null;
   imageUrl: string | null;
+  imageAnalyzing?: boolean;
   onSelectImageFile: (file: File) => void;
   onImageError: () => void;
   frameWidth: number;
@@ -123,6 +125,7 @@ export function CameraViewport({
   onVideoError,
   imageFileName,
   imageUrl,
+  imageAnalyzing = false,
   onSelectImageFile,
   onImageError,
   frameWidth,
@@ -364,12 +367,26 @@ export function CameraViewport({
 
         {/* Uploaded static image */}
         {hasVisibleImage && imageUrl && (
-          <img
-            src={imageUrl}
-            alt={imageFileName ?? "Ảnh tĩnh đầu vào"}
-            onError={onImageError}
-            className="h-full w-full object-contain"
-          />
+          <>
+            <img
+              src={imageUrl}
+              alt={imageFileName ?? "Ảnh tĩnh đầu vào"}
+              onError={onImageError}
+              className="h-full w-full object-contain"
+            />
+            {imageAnalyzing && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#080E1A]/55 backdrop-blur-[1px]"
+              >
+                <div className="inline-flex items-center gap-2 rounded-lg border border-[#2DD4BF]/40 bg-[#0B1220]/95 px-4 py-2 text-xs font-medium text-[#F1F5F9] shadow-lg">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#2DD4BF]" aria-hidden="true" />
+                  <span>Đang phân tích ảnh...</span>
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         {/* Illustrative prototype canvas */}

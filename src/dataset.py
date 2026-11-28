@@ -1,9 +1,11 @@
 from pathlib import Path
+import random
 from typing import Dict, List, Optional, Tuple
 
 import albumentations as A
 from albumentations.pytorch import ToTensorV2
 import cv2
+import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
@@ -162,6 +164,13 @@ def scan_dataset_dir(split_dir: str) -> Tuple[List[str], List[int]]:
     return file_paths, labels
 
 
+def _seed_dataloader_worker(worker_id: int) -> None:
+    """Ensure deterministic random/NumPy/Albumentations state inside each DataLoader worker."""
+    worker_seed = torch.initial_seed() % (2**32)
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
 def create_dataloader(
     split_dir: str,
     batch_size: int = 32,
@@ -172,6 +181,7 @@ def create_dataloader(
     num_workers: int = 2,
     augmentation: str = "lighting",
     preprocess_mode: Optional[str] = None,
+    seed: Optional[int] = None,
 ) -> Optional[DataLoader]:
     """Tạo DataLoader hoàn chỉnh từ đường dẫn thư mục tập train hoặc val."""
     file_paths, labels = scan_dataset_dir(split_dir)
@@ -190,6 +200,11 @@ def create_dataloader(
         preprocess_mode=preprocess_mode,
     )
 
+    generator = None
+    if seed is not None:
+        generator = torch.Generator()
+        generator.manual_seed(seed)
+
     return DataLoader(
         dataset,
         batch_size=batch_size,
@@ -197,6 +212,8 @@ def create_dataloader(
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),
         persistent_workers=num_workers > 0,
+        worker_init_fn=_seed_dataloader_worker if num_workers > 0 else None,
+        generator=generator,
         # The classifier uses BatchNorm1d, which cannot train on one sample.
         drop_last=is_train and len(dataset) % batch_size == 1,
     )

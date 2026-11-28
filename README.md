@@ -24,23 +24,25 @@ fer_project/
 │   ├── benchmark_20261125_233558_256881.csv
 │   └── figures/
 ├── src/
+│   ├── logging_utils.py         # Chuẩn hóa logging, đọc JSON/checkpoint an toàn, fallback CPU/CUDA
 │   ├── preprocessing.py         # Tiền xử lý: LAB CLAHE, HSV Histogram/CLAHE, RGB Histogram, Dynamic Gamma
-│   ├── dataset.py               # Quét dữ liệu (tránh trùng thư mục số), Albumentations (basic/lighting)
+│   ├── dataset.py               # Quét dữ liệu (tránh trùng thư mục số), Albumentations, DataLoader seed
 │   ├── model.py                 # EmotionCNN (4 khối tích chập) và ResNet-50 (weights=None)
 │   ├── train.py                 # Huấn luyện Focal Loss/CE, AdamW, CosineAnnealingLR, AMP, --resume
 │   ├── evaluate.py              # Đánh giá 4 điều kiện (clean, dark, bright, shadow), TTA, xuất báo cáo
 │   ├── prediction.py            # Dự đoán softmax/TTA và làm mượt nhãn EMA theo từng khuôn mặt
 │   ├── inference.py             # Demo OpenCV + MediaPipe 0.10.21 qua webcam/video
-│   ├── api_server.py            # HTTP JSON inference API cho giao diện FER Lab
+│   ├── api_server.py            # HTTP JSON inference API cho giao diện FER Lab (CORS localhost, cache)
 │   ├── benchmark.py             # Đo số tham số, kích thước checkpoint và độ trễ GPU (batch 1, FP32)
 │   └── plot_clahe.py            # Vẽ hình minh họa ảnh & histogram RGB / HSV / LAB
-├── tests/                       # Bộ kiểm thử Python (21 bài test)
+├── tests/                       # Bộ kiểm thử Python (31 bài test: unit + edge cases + API integration)
 ├── weights/                     # Lưu training_config.json, training_history.json, test_metrics.json
 │   ├── cnn_baseline/            # CNN Baseline 30 epoch (RGB gốc, augmentation cơ bản)
 │   ├── cnn_hsv_hist_30ep/       # CNN HSV Histogram 30 epoch (Histogram toàn cục kênh V)
 │   ├── cnn_clahe_only_30ep/     # CNN LAB CLAHE 30 epoch (CLAHE cục bộ kênh L — mặc định demo)
 │   ├── cnn_scratch/             # CNN Full 30 epoch (LAB CLAHE + augmentation ánh sáng)
 │   └── resnet50_scratch/        # ResNet-50 Full 30 epoch (LAB CLAHE + augmentation ánh sáng)
+├── .env.example                 # Mẫu biến môi trường cho API / đường dẫn checkpoint
 ├── start-fer-lab.ps1            # Script khởi chạy trọn bộ FER Lab (đồng bộ báo cáo + API + Frontend)
 └── requirements.txt
 ```
@@ -89,19 +91,19 @@ Các tệp `training_config.json` đi kèm đã có sẵn trong Git. Đặt tệ
 .\start-fer-lab.ps1
 ```
 Script tự động:
-1. Đồng bộ báo cáo từ `reports/` sang `frontend/public/reports/` (`npm run sync-reports`).
-2. Khởi chạy API suy luận Python tại `http://127.0.0.1:8000` (ưu tiên GPU CUDA nếu có, mặc định nạp CNN CLAHE-only).
-3. Khởi chạy giao diện web tại `http://localhost:5173`. Bấm `Ctrl + C` trong PowerShell để dừng sạch cả frontend lẫn API.
+1. Đồng bộ báo cáo từ `reports/` sang `frontend/public/reports/` (`npm run sync-reports`, tự bỏ bản cũ 10 epoch).
+2. Khởi chạy API suy luận Python tại `http://127.0.0.1:8000` (có thể tùy chỉnh qua `.env` theo mẫu `.env.example`, ưu tiên GPU CUDA nếu có, mặc định nạp CNN CLAHE-only và tự fallback CPU khi không có GPU).
+3. Khởi chạy giao diện web tại `http://localhost:5173` hỗ trợ đủ 3 nguồn đầu vào (**Webcam**, **Video có sẵn**, **Ảnh tĩnh** kèm fallback tầm xa cho ảnh nhóm/ảnh chụp xa). Bấm `Ctrl + C` trong PowerShell để dừng sạch cả frontend lẫn API.
 
 ---
 
 ## 3. Chạy kiểm thử và build kiểm chứng
 
 ```powershell
-# Kiểm thử Python (21 bài test: API, xử lý ảnh RGB/HSV/LAB, TTA/smoothing, mô hình scratch)
+# Kiểm thử Python (31 bài test: API, bảo mật/CORS, xử lý ảnh RGB/HSV/LAB, biên & tích hợp)
 .\venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# Kiểm thử Frontend (8 bài test) và build production
+# Kiểm thử Frontend (16 bài test) và build production
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
@@ -143,32 +145,35 @@ Các biến đổi mô phỏng được áp dụng **trước** tiền xử lý:
 ### Chuẩn bị dữ liệu (chỉ cần khi huấn luyện hoặc đánh giá lại)
 Đặt bộ ảnh FER-2013 vào `data/train/`, `data/val/` và `data/test/` với 7 thư mục con (`angry`, `disgust`, `fear`, `happy`, `neutral`, `sad`, `surprise`). Nhãn số FER-2013 (`0..6`) được ánh xạ tự động và ưu tiên thư mục tên lớp khi có cả hai bản.
 
-### Huấn luyện 4 cấu hình từ đầu (30 epoch, seed 42, RTX 3050)
+### Huấn luyện 5 cấu hình từ đầu (30 epoch, seed 42, RTX 3050)
 ```powershell
-# 1. CNN Baseline (tắt CLAHE, augmentation cơ bản)
+# 1. CNN Baseline (RGB gốc, augmentation cơ bản)
 .\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --no_clahe --augmentation basic --weights_dir weights/cnn_baseline
 
-# 2. CNN CLAHE-only (bật CLAHE, augmentation cơ bản)
+# 2. CNN HSV Histogram (cân bằng Histogram toàn cục kênh V, augmentation cơ bản)
+.\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --augmentation basic --preprocess_mode hsv_hist --weights_dir weights/cnn_hsv_hist_30ep
+
+# 3. CNN LAB CLAHE (CLAHE cục bộ kênh L, augmentation cơ bản)
 .\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --augmentation basic --weights_dir weights/cnn_clahe_only_30ep
 
-# 3. CNN Full (CLAHE + augmentation ánh sáng)
+# 4. CNN Full (LAB CLAHE + augmentation ánh sáng)
 .\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --weights_dir weights/cnn_scratch
 
-# 4. ResNet-50 Full (CLAHE + augmentation ánh sáng)
+# 5. ResNet-50 Full (LAB CLAHE + augmentation ánh sáng)
 .\venv\Scripts\python.exe -u -m src.train --model resnet50 --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --weights_dir weights/resnet50_scratch
 ```
 *(Nếu lượt train bị gián đoạn, thêm `--resume weights/<ten_thu_muc>/training_checkpoint.pth` để tiếp tục.)*
 
-### Đánh giá 4 điều kiện ánh sáng, Benchmark & Vẽ Histogram CLAHE
+### Đánh giá 4 điều kiện ánh sáng, Benchmark & Vẽ Histogram RGB / HSV / LAB
 ```powershell
-# Đánh giá trên tập test (ví dụ CNN CLAHE-only)
-.\venv\Scripts\python.exe -m src.evaluate --model cnn --weights weights/cnn_clahe_only_30ep/best_emotion_model.pth --split test --device cuda --conditions clean dark bright shadow --output reports/test_cnn_clahe_only_30ep
+# Đánh giá trên tập test (ví dụ CNN HSV Histogram)
+.\venv\Scripts\python.exe -m src.evaluate --model cnn --weights weights/cnn_hsv_hist_30ep/best_emotion_model.pth --split test --device cuda --conditions clean dark bright shadow --output reports/test_cnn_hsv_hist_30ep
 
 # Benchmark độ trễ phân loại trên GPU
 .\venv\Scripts\python.exe -m src.benchmark
 
-# Vẽ minh họa ảnh & histogram kênh L trước/sau CLAHE
-.\venv\Scripts\python.exe -m src.plot_clahe --image data/test/happy/32307.png
+# Vẽ minh họa ảnh & so sánh 5 chế độ xử lý ảnh (RGB / RGB Hist / HSV Hist / HSV CLAHE / LAB CLAHE)
+.\venv\Scripts\python.exe -m src.plot_clahe --image data/test/happy/32307.png --compare_spaces
 ```
 
 ### Demo trực tiếp bằng cửa sổ OpenCV (không cần Frontend)

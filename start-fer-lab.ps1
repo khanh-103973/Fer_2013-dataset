@@ -2,6 +2,10 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $RepoRoot
 
+$ApiHost = if ($env:FER_API_HOST) { $env:FER_API_HOST } else { "127.0.0.1" }
+$ApiPort = if ($env:FER_API_PORT) { $env:FER_API_PORT } else { "8000" }
+$ApiBaseUrl = "http://${ApiHost}:${ApiPort}"
+
 if (Test-Path (Join-Path $RepoRoot "reports")) {
     Write-Host "[FER Lab] Dang dong bo bao cao tu reports/..." -ForegroundColor Cyan
     Push-Location (Join-Path $RepoRoot "frontend")
@@ -11,12 +15,12 @@ if (Test-Path (Join-Path $RepoRoot "reports")) {
 
 $VenvPython = Join-Path $RepoRoot "venv\Scripts\python.exe"
 if (-not $env:VITE_API_BASE_URL -and -not (Test-Path "frontend/.env")) {
-    $env:VITE_API_BASE_URL = "http://127.0.0.1:8000"
+    $env:VITE_API_BASE_URL = $ApiBaseUrl
 }
 if (Test-Path $VenvPython) {
-    Write-Host "[FER Lab] Dang bat API suy luan Python tai http://127.0.0.1:8000 ..." -ForegroundColor Cyan
+    Write-Host "[FER Lab] Dang bat API suy luan Python tai $ApiBaseUrl ..." -ForegroundColor Cyan
     $ApiProcess = Start-Process -FilePath $VenvPython `
-        -ArgumentList "-m", "src.api_server", "--host", "127.0.0.1", "--port", "8000" `
+        -ArgumentList "-m", "src.api_server", "--host", $ApiHost, "--port", $ApiPort `
         -WorkingDirectory $RepoRoot `
         -WindowStyle Hidden `
         -PassThru
@@ -28,15 +32,16 @@ if (Test-Path $VenvPython) {
 try {
     if ($ApiProcess) {
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        $health = $null
         do {
             try {
-                $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/health" -TimeoutSec 2
+                $health = Invoke-RestMethod -Uri "$ApiBaseUrl/api/health" -TimeoutSec 2
                 if ($health.status -eq "ok") { break }
             } catch {
                 Start-Sleep -Milliseconds 300
             }
         } while (-not $ApiProcess.HasExited -and [DateTime]::UtcNow -lt $deadline)
-        if ($health.status -ne "ok") {
+        if (-not $health -or $health.status -ne "ok") {
             Write-Warning "API Python chua san sang. Giao dien van co the mo de xem bao cao."
         }
     }

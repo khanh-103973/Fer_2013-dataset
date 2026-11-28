@@ -70,6 +70,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [imageNaturalSize, setImageNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [imageAnalyzing, setImageAnalyzing] = useState(false);
 
   // Inference state (single in-flight request)
   const inFlightRef = useRef(false);
@@ -444,9 +445,11 @@ export function DemoPage({ demoMode }: DemoPageProps) {
   // Single-shot inference for uploaded static image (re-runs when model/options change)
   useEffect(() => {
     if (demoMode || sourceTab !== "image" || !imageDataUrl || !effectiveCapabilities.connected) {
+      setImageAnalyzing(false);
       return;
     }
     if (!effectiveCapabilities.models[selectedModel].available) {
+      setImageAnalyzing(false);
       setApiErrorStatus("missing_checkpoint");
       setApiErrorMessage(
         `Không tìm thấy checkpoint cho mô hình ${effectiveCapabilities.models[selectedModel].label}.`
@@ -458,6 +461,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 20000);
     const started = performance.now();
+    setImageAnalyzing(true);
 
     predictSingleFrame(
       {
@@ -490,12 +494,16 @@ export function DemoPage({ demoMode }: DemoPageProps) {
         setInferenceResult(null);
         setSelectedFaceId(null);
       })
-      .finally(() => window.clearTimeout(timeout));
+      .finally(() => {
+        window.clearTimeout(timeout);
+        if (!cancelled) setImageAnalyzing(false);
+      });
 
     return () => {
       cancelled = true;
       window.clearTimeout(timeout);
       controller.abort();
+      setImageAnalyzing(false);
     };
   }, [
     demoMode,
@@ -673,6 +681,7 @@ export function DemoPage({ demoMode }: DemoPageProps) {
             }}
             imageFileName={imageFileName}
             imageUrl={imageUrl}
+            imageAnalyzing={imageAnalyzing}
             onSelectImageFile={handleSelectImageFile}
             onImageError={() => {
               setApiErrorStatus("invalid_image");

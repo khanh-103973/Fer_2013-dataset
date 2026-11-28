@@ -274,8 +274,13 @@ def main() -> None:
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
 
+    try:
+        checkpoint_ref = str(weights.resolve().relative_to(Path.cwd().resolve())).replace("\\", "/")
+    except ValueError:
+        checkpoint_ref = weights.name
+
     report = {
-        "checkpoint": str(weights.resolve()),
+        "checkpoint": checkpoint_ref,
         "checkpoint_sha256": digest,
         "model": architecture,
         "initialization": config.get("initialization", "legacy/unspecified"),
