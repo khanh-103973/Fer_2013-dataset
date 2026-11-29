@@ -1,182 +1,244 @@
-# Nhận Diện Cảm Xúc Khuôn Mặt Trong Điều Kiện Ánh Sáng Phức Tạp (FER Lab)
+# FER Lab — Facial Expression Recognition under Varying Illumination Conditions
 
-Dự án môn Học sâu khảo sát bài toán phân loại 7 biểu cảm khuôn mặt (**Angry, Disgust, Fear, Happy, Neutral, Sad, Surprise**) trên tập **FER-2013**, đánh giá ảnh hưởng của tiền xử lý **CLAHE trên kênh sáng L (LAB)** và **tăng cường dữ liệu ánh sáng**, đồng thời so sánh đánh đổi giữa chất lượng dự đoán và tốc độ suy luận của **EmotionCNN** (CNN tự thiết kế) và **ResNet-50**.
+<div align="center">
 
-**Nguyên tắc thực nghiệm:** Cả hai kiến trúc đều khởi tạo trọng số ngẫu nhiên (`weights=None`, huấn luyện từ đầu, không nạp trọng số pretrained ImageNet). Chọn cấu hình dựa trên tập `val` và chỉ dùng tập `test` cho báo cáo cuối cùng. Các checkpoint cũ ở thư mục `weights/` gốc thuộc thử nghiệm transfer learning trước đây và được tách riêng khỏi kết quả huấn luyện từ đầu.
+**Nhận diện cảm xúc khuôn mặt người trong điều kiện ánh sáng phức tạp**
+
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-CUDA%20%7C%20CPU-EE4C2C?logo=pytorch&logoColor=white)
+![React](https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite%207-61DAFB?logo=react&logoColor=black)
+![Tests](https://img.shields.io/badge/Tests-31%20Python%20%2B%2016%20Frontend-2DD4BF)
+![Weights](https://img.shields.io/badge/Release-v1.0--weights-success)
+
+*So sánh xử lý ảnh **RGB / HSV Histogram / LAB CLAHE**, đánh giá độ bền chiếu sáng trên **FER-2013**, và giao diện demo thời gian thực hỗ trợ **Webcam · Video · Ảnh tĩnh**.*
+
+</div>
 
 ---
 
-## 1. Cấu trúc dự án
+## 1. Mô tả bài toán & Mục tiêu nghiên cứu
 
-```text
-fer_project/
-├── data/                        # Bộ ảnh FER-2013 (không push lên Git; chỉ cần khi train/evaluate)
-│   ├── train/                   # 28.709 ảnh (7 lớp)
-│   ├── val/                     # 3.589 ảnh (7 lớp)
-│   └── test/                    # 3.589 ảnh (7 lớp)
-├── frontend/                    # Giao diện web FER Lab (React + TypeScript + Vite)
-│   ├── scripts/sync-reports.mjs # Đồng bộ báo cáo từ reports/ sang frontend/public/reports/
-│   └── src/
-├── reports/                     # Báo cáo thực nghiệm, kiểm toán trùng lặp, benchmark GPU, biểu đồ
-│   ├── ket_qua_va_thao_luan.html
-│   ├── duplicate_audit.json
-│   ├── test_sans_cross_split_duplicates.csv
-│   ├── benchmark_20261125_233558_256881.csv
-│   └── figures/
-├── src/
-│   ├── logging_utils.py         # Chuẩn hóa logging, đọc JSON/checkpoint an toàn, fallback CPU/CUDA
-│   ├── preprocessing.py         # Tiền xử lý: LAB CLAHE, HSV Histogram/CLAHE, RGB Histogram, Dynamic Gamma
-│   ├── dataset.py               # Quét dữ liệu (tránh trùng thư mục số), Albumentations, DataLoader seed
-│   ├── model.py                 # EmotionCNN (4 khối tích chập) và ResNet-50 (weights=None)
-│   ├── train.py                 # Huấn luyện Focal Loss/CE, AdamW, CosineAnnealingLR, AMP, --resume
-│   ├── evaluate.py              # Đánh giá 4 điều kiện (clean, dark, bright, shadow), TTA, xuất báo cáo
-│   ├── prediction.py            # Dự đoán softmax/TTA và làm mượt nhãn EMA theo từng khuôn mặt
-│   ├── inference.py             # Demo OpenCV + MediaPipe 0.10.21 qua webcam/video
-│   ├── api_server.py            # HTTP JSON inference API cho giao diện FER Lab (CORS localhost, cache)
-│   ├── benchmark.py             # Đo số tham số, kích thước checkpoint và độ trễ GPU (batch 1, FP32)
-│   └── plot_clahe.py            # Vẽ hình minh họa ảnh & histogram RGB / HSV / LAB
-├── tests/                       # Bộ kiểm thử Python (31 bài test: unit + edge cases + API integration)
-├── weights/                     # Lưu training_config.json, training_history.json, test_metrics.json
-│   ├── cnn_baseline/            # CNN Baseline 30 epoch (RGB gốc, augmentation cơ bản)
-│   ├── cnn_hsv_hist_30ep/       # CNN HSV Histogram 30 epoch (Histogram toàn cục kênh V)
-│   ├── cnn_clahe_only_30ep/     # CNN LAB CLAHE 30 epoch (CLAHE cục bộ kênh L — mặc định demo)
-│   ├── cnn_scratch/             # CNN Full 30 epoch (LAB CLAHE + augmentation ánh sáng)
-│   └── resnet50_scratch/        # ResNet-50 Full 30 epoch (LAB CLAHE + augmentation ánh sáng)
-├── .env.example                 # Mẫu biến môi trường cho API / đường dẫn checkpoint
-├── start-fer-lab.ps1            # Script khởi chạy trọn bộ FER Lab (đồng bộ báo cáo + API + Frontend)
-└── requirements.txt
+Hệ thống giải quyết bài toán phân loại **7 trạng thái biểu cảm khuôn mặt** (**Angry, Disgust, Fear, Happy, Neutral, Sad, Surprise**) trên bộ dữ liệu công khai **FER-2013** (28.709 ảnh train · 3.589 ảnh validation · 3.589 ảnh test), tập trung vào hai câu hỏi nghiên cứu cốt lõi:
+
+1. **Ảnh hưởng của xử lý ảnh & tăng cường chiếu sáng:** Cân bằng Histogram trên kênh sáng **V (HSV)**, **CLAHE cục bộ** trên kênh sáng **L (LAB)** và nhóm augmentation ánh sáng tác động thế nào đến Accuracy và Macro-F1 khi ảnh bị **thiếu sáng (`dark`)**, **quá sáng bão hòa (`bright`)** hoặc **bóng che nửa mặt (`shadow`)**?
+2. **Đánh đổi Chất lượng – Tốc độ:** So sánh kiến trúc **EmotionCNN** tự thiết kế (4 khối tích chập, 1,21M tham số) với **ResNet-50** (24,56M tham số) về độ chính xác, kích thước mô hình và độ trễ suy luận thực tế.
+
+> [!IMPORTANT]
+> **Nguyên tắc thực nghiệm:** Cả hai kiến trúc đều khởi tạo trọng số ngẫu nhiên (`weights=None`, huấn luyện từ đầu 30 epoch, không dùng trọng số ImageNet pretrained). Mọi quyết định chọn cấu hình demo và TTA dựa trên tập **Validation**; tập **Test** chỉ dùng cho báo cáo cuối cùng. Kết quả kiểm toán ảnh trùng xuyên tập (314 ảnh test trùng nguyên pixel với train/val) được báo cáo song song với toàn tập test.
+
+---
+
+## 2. Kiến trúc hệ thống
+
+```mermaid
+flowchart LR
+    subgraph Input["Nguồn đầu vào (FER Lab Web / CLI)"]
+        A1["Webcam trực tiếp"]
+        A2["Video cục bộ (MP4/WebM)"]
+        A3["Ảnh tĩnh (JPG/PNG)"]
+    end
+
+    subgraph Frontend["Frontend · React 19 + TypeScript + Vite"]
+        B1["DemoPage & CameraViewport\n(Downscale ≤640px · Overlay Canvas)"]
+        B2["ResultsPage & MethodsPage\n(17 báo cáo · Confusion Matrix · Curves)"]
+    end
+
+    subgraph API["Backend API · src/api_server.py (HTTP JSON)"]
+        C1["Validate & Decode\n(CORS localhost · ≤8 MiB)"]
+        C2["MediaPipe Face Detection\n(Short-range + Full-range fallback)"]
+        C3["Chuẩn hóa ánh sáng Face ROI\n(LAB CLAHE / HSV Hist / RGB / Gamma)"]
+        C4["Phân loại 7 cảm xúc\n(EmotionCNN / ResNet-50 + TTA)"]
+        C5["FaceSmoother EMA\n& Ngưỡng 'Chưa chắc'"]
+    end
+
+    subgraph Offline["Pipeline Huấn luyện & Đánh giá (Offline)"]
+        D1["FER-2013\n(train/val/test)"] --> D2["src/train.py\n(30ep · FocalLoss · AdamW · AMP)"]
+        D2 --> D3["weights/*.pth\n& training_config.json"]
+        D3 --> D4["src/evaluate.py\n(clean / dark / bright / shadow)"]
+        D4 --> D5["reports/ → sync-reports"]
+    end
+
+    A1 & A2 & A3 --> B1
+    B1 -- "POST /api/predict" --> C1 --> C2 --> C3 --> C4 --> C5
+    C5 -- "Boxes · Softmax · Latency" --> B1
+    D3 -. "Nạp checkpoint" .-> C4
+    D5 -. "manifest.json" .-> B2
 ```
 
 ---
 
-## 2. Khởi chạy nhanh từ một bản clone mới (Windows PowerShell)
+## 3. Kết quả thực nghiệm & Benchmark nổi bật
 
-> **Lưu ý khi clone về để chạy Demo và xem Kết quả:**
-> - **Không cần** tải bộ ảnh `data/` (35.887 ảnh) nếu chỉ chạy demo webcam/video và xem trang Kết quả.
-> - **Cần** đặt tệp trọng số `.pth` đã huấn luyện (tải từ **GitHub Release** hoặc thư mục Google Drive của nhóm, vì `*.pth` bị chặn trong `.gitignore`).
+### 3.1. So sánh 5 cấu hình huấn luyện từ đầu (30 epoch, `224×224`, `seed=42`, `FocalLoss`)
 
-### Bước 1: Clone repo và cài đặt môi trường Python 3.11 + Frontend
-Yêu cầu **Python 3.11 (64-bit)** (bắt buộc cho `mediapipe==0.10.21` legacy `mp.solutions`) và **Node.js 18+**.
+Các biến đổi chiếu sáng mô phỏng áp dụng **trước** bước tiền xử lý: `dark` (×0,45), `bright` (×1,65 và cắt ngưỡng `[0, 255]`), `shadow` (nửa trái ×0,35). Mỗi ô biểu thị **Accuracy / Macro-F1 (%)** trên toàn bộ **3.589 ảnh Test**:
+
+| Cấu hình mô hình | Tiền xử lý ảnh | `clean` (Gốc) | `dark` (Thiếu sáng) | `bright` (Quá sáng) | `shadow` (Bóng che) | TB 4 điều kiện |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **CNN Baseline** | `rgb` *(không cân bằng)* | 57,12 / 53,91 | 49,74 / 45,34 | **45,53 / 42,56** | 46,92 / 46,33 | 49,83 / 47,04 |
+| **CNN HSV Histogram** | `hsv_hist` *(Hist toàn cục kênh V)* | **58,12 / 55,97** | **58,21 / 56,06** | 42,85 / 39,29 | 48,48 / 46,28 | **51,92 / 49,40** |
+| **CNN LAB CLAHE** | `lab_clahe` *(CLAHE cục bộ kênh L)* | 57,23 / 54,51 | 52,97 / 47,84 | 39,31 / 37,95 | **52,13 / 48,88** | 50,41 / 47,30 |
+| **CNN Full** | `lab_clahe` + Lighting Aug | 41,35 / 33,59 | 40,93 / 30,52 | 35,53 / 30,60 | 37,09 / 31,67 | 38,73 / 31,60 |
+| **ResNet-50 Full** | `lab_clahe` + Lighting Aug | 42,35 / 34,93 | 42,91 / 35,11 | 34,75 / 27,40 | 26,66 / 24,62 | 36,67 / 30,52 |
+
+> [!TIP]
+> **Phát hiện chính về Thị giác máy tính (khẳng định lại trên 3.275 ảnh test sau khi lọc 314 ảnh trùng xuyên tập):**
+> - **Thiếu sáng toàn cục (`dark`):** `HSV Histogram (kênh V)` gần như **bất biến hoàn toàn** trước suy giảm sáng tuyến tính (**+10,72 đ%** Macro-F1 trên toàn test; **+9,83 đ%** sau lọc trùng so với Baseline).
+> - **Bóng che bất đối xứng (`shadow`):** `LAB CLAHE (kênh L)` đạt cao nhất (**+2,55 đ%** toàn test; **+1,26 đ%** sau lọc trùng) nhờ cân bằng tương phản cục bộ lưới `8×8`.
+> - **Quá sáng bão hòa (`bright`):** Khi pixel đã bị cắt ngưỡng tại 255 làm mất gradient vĩnh viễn, mọi phép kéo giãn histogram đều suy giảm so với Baseline (`HSV` −3,27 đ%; `LAB CLAHE` −4,61 đ%).
+
+### 3.2. Benchmark độ trễ suy luận GPU (`NVIDIA GeForce RTX 3050 Laptop GPU`, FP32, batch 1, `224×224`)
+
+| Kiến trúc | Số tham số | Kích thước `.pth` | Độ trễ (TTA Tắt) | Độ trễ (TTA Bật) | Tốc độ lý thuyết GPU |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **EmotionCNN** | 1.207.015 | **4,629 MiB** | **2,592 ms/mặt** | 4,282 ms/mặt | ~385 mặt/giây |
+| **ResNet-50** | 24.561.735 | 94,009 MiB | 5,604 ms/mặt | 11,179 ms/mặt | ~178 mặt/giây |
+
+*Chi tiết đầy đủ xem tại [`reports/ket_qua_va_thao_luan.html`](reports/ket_qua_va_thao_luan.html), [`reports/test_sans_cross_split_duplicates.csv`](reports/test_sans_cross_split_duplicates.csv), [`reports/duplicate_audit.json`](reports/duplicate_audit.json) và [`reports/benchmark_20261125_233558_256881.csv`](reports/benchmark_20261125_233558_256881.csv).*
+
+---
+
+## 4. Minh họa trực quan
+
+### So sánh 5 chế độ xử lý ảnh (RGB / RGB Histogram / HSV Histogram / HSV CLAHE / LAB CLAHE)
+| Ảnh FER-2013 (`32307.png`) | Ảnh màu Webcam thực tế (thấy rõ RGB Hist ám màu vs HSV giữ màu) |
+| :---: | :---: |
+| ![So sánh xử lý ảnh FER-2013](reports/figures/compare_rgb_hsv_lab_32307_no_gamma.png) | ![So sánh xử lý ảnh Webcam màu](reports/figures/compare_rgb_hsv_lab_03_happy_49-2pct_36-3fps_no_gamma.png) |
+
+### Ma trận nhầm lẫn & Đường cong huấn luyện (`CNN HSV Histogram 30ep`) và Demo Webcam
+| Confusion Matrix — Test `clean` | Learning Curves (30 Epochs) | Ảnh chụp Demo OpenCV Webcam |
+| :---: | :---: | :---: |
+| ![Confusion Matrix CNN HSV Histogram](reports/test_cnn_hsv_hist_30ep/confusion_clean.png) | ![Learning Curves CNN HSV Histogram](reports/test_cnn_hsv_hist_30ep/learning_curves.png) | ![Demo Webcam Happy](reports/webcam/03_happy_49-2pct_36-3fps.png) |
+
+---
+
+## 5. Cài đặt & Chạy nhanh (Quick Start)
+
+> [!NOTE]
+> **Không cần tải bộ dữ liệu `data/` (35.887 ảnh)** nếu bạn chỉ chạy giao diện Demo (Webcam / Video / Ảnh tĩnh) và xem 17 báo cáo thực nghiệm.
+> **Yêu cầu hệ thống:** Windows 10/11 (PowerShell), **Python 3.11 (64-bit)** *(bắt buộc đúng 3.11 cho `mediapipe==0.10.21`)*, **Node.js 20.19+ hoặc 22.12+ (LTS)** *(theo yêu cầu Vite 7)*. Hỗ trợ tự động GPU NVIDIA CUDA hoặc fallback CPU.
+
+### Bước 1: Clone, cài môi trường và tải bộ trọng số từ GitHub Release (`v1.0-weights`)
 
 ```powershell
 git clone https://github.com/khanh-103973/Fer_2013-dataset.git
 cd Fer_2013-dataset
 
-# 1. Tạo và kích hoạt môi trường ảo Python 3.11
+# Tạo venv Python 3.11 & cài thư viện (thêm dòng --index-url cu121 nếu có GPU NVIDIA)
 py -3.11 -m venv venv
-.\venv\Scripts\Activate.ps1
-
-# 2. Cài PyTorch hỗ trợ CUDA trước (nếu có GPU NVIDIA; bỏ qua nếu chạy CPU)
 .\venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-
-# 3. Cài thư viện Python
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
-
-# 4. Cài thư viện Frontend
 npm --prefix frontend install
+
+# Tải và giải nén gói trọng số đã train từ GitHub Release v1.0-weights
+Invoke-WebRequest -Uri "https://github.com/khanh-103973/Fer_2013-dataset/releases/download/v1.0-weights/fer_weights_v1.0.zip" -OutFile "fer_weights_v1.0.zip"
+Expand-Archive -Path .\fer_weights_v1.0.zip -DestinationPath . -Force
+Remove-Item .\fer_weights_v1.0.zip
 ```
 
-### Bước 2: Đặt tệp trọng số đã huấn luyện (`.pth`)
-Các tệp `training_config.json` đi kèm đã có sẵn trong Git. Đặt tệp trọng số `.pth` tải từ Release/Drive vào đúng đường dẫn sau:
+*(Hoặc tải thủ công `fer_weights_v1.0.zip` tại tab [Releases (`v1.0-weights`)](https://github.com/khanh-103973/Fer_2013-dataset/releases/tag/v1.0-weights) rồi giải nén vào thư mục gốc repo. Nếu máy không có GPU NVIDIA, bỏ qua dòng cài `--index-url .../cu121`, `requirements.txt` sẽ tự cài bản CPU.)*
 
-| Mô hình | Đường dẫn đặt tệp `.pth` | Kích thước | Vai trò |
-| :--- | :--- | :---: | :--- |
-| **CNN CLAHE-only** *(mặc định)* | `weights/cnn_clahe_only_30ep/best_emotion_model.pth` | 4,63 MiB | Mặc định trên FER Lab Demo (chọn theo validation) |
-| **ResNet-50 Full** *(tùy chọn)* | `weights/resnet50_scratch/best_emotion_model.pth` | 94,01 MiB | Tùy chọn chuyển kiến trúc trên FER Lab Demo |
+### Bước 2: Chạy trọn bộ FER Lab chỉ bằng 1 lệnh
 
-*(Nếu chỉ có `weights/cnn_scratch/best_emotion_model.pth`, API sẽ tự động dùng làm fallback. Nếu chưa đặt `.pth`, giao diện vẫn mở được trang **Kết quả** và chế độ minh họa, nhưng suy luận thật sẽ trả `404 MISSING_CHECKPOINT`.)*
-
-### Bước 3: Khởi chạy FER Lab (Web Demo + Trang Kết quả)
 ```powershell
 .\start-fer-lab.ps1
 ```
-Script tự động:
-1. Đồng bộ báo cáo từ `reports/` sang `frontend/public/reports/` (`npm run sync-reports`, tự bỏ bản cũ 10 epoch).
-2. Khởi chạy API suy luận Python tại `http://127.0.0.1:8000` (có thể tùy chỉnh qua `.env` theo mẫu `.env.example`, ưu tiên GPU CUDA nếu có, mặc định nạp CNN CLAHE-only và tự fallback CPU khi không có GPU).
-3. Khởi chạy giao diện web tại `http://localhost:5173` hỗ trợ đủ 3 nguồn đầu vào (**Webcam**, **Video có sẵn**, **Ảnh tĩnh** kèm fallback tầm xa cho ảnh nhóm/ảnh chụp xa). Bấm `Ctrl + C` trong PowerShell để dừng sạch cả frontend lẫn API.
+
+Mở trình duyệt tại **`http://localhost:5173`**:
+- **Demo trực tiếp**: Hỗ trợ **Webcam**, **Video có sẵn** và **Ảnh tĩnh (JPG/PNG)**; mặc định nạp **CNN LAB CLAHE** (`TTA` tắt), cho phép chuyển sang **ResNet-50**, bật/tắt `TTA`, chỉnh ngưỡng `"Chưa chắc"` và làm mượt EMA.
+- **Kết quả thực nghiệm**: Xem và đối chiếu 17 báo cáo đánh giá (`val`/`test`, 4 điều kiện sáng, Confusion Matrix 7×7, bảng F1 từng lớp và đường cong huấn luyện).
+- **Dừng hệ thống**: Bấm **`Ctrl + C`** trong PowerShell để tắt sạch cả Frontend lẫn API Python.
 
 ---
 
-## 3. Chạy kiểm thử và build kiểm chứng
+## 6. Cấu trúc thư mục & Cấu hình môi trường
 
+```text
+fer_project/
+├── .env.example                 # Mẫu biến môi trường backend (host, port, weights, device)
+├── start-fer-lab.ps1            # Khởi chạy trọn bộ: đồng bộ báo cáo + API Python + Vite Frontend
+├── requirements.txt             # Phụ thuộc Python 3.11 (đã loại xung đột OpenCV)
+├── data/                        # [Git-ignored] Bộ ảnh FER-2013 (train/val/test — chỉ cần khi train/eval)
+├── weights/                     # File JSON cấu hình/lịch sử trong Git; tệp *.pth tải từ Releases
+│   ├── cnn_baseline/            # CNN Baseline 30ep (RGB gốc)
+│   ├── cnn_hsv_hist_30ep/       # CNN HSV Histogram 30ep (Histogram kênh V)
+│   ├── cnn_clahe_only_30ep/     # CNN LAB CLAHE 30ep (CLAHE kênh L — mặc định Demo)
+│   ├── cnn_scratch/             # CNN Full 30ep (LAB CLAHE + Lighting Aug)
+│   └── resnet50_scratch/        # ResNet-50 Full 30ep (LAB CLAHE + Lighting Aug)
+├── src/
+│   ├── logging_utils.py         # Logging chuẩn, đọc JSON/checkpoint an toàn, fallback CPU/CUDA
+│   ├── preprocessing.py         # LAB CLAHE, HSV Histogram/CLAHE, RGB Histogram, Dynamic Gamma
+│   ├── dataset.py               # Quét FER-2013 (tránh lặp thư mục số), Albumentations, DataLoader seed
+│   ├── model.py                 # EmotionCNN (4 khối) & ResNet-50 (weights=None)
+│   ├── train.py                 # Huấn luyện FocalLoss/CE, AdamW, CosineAnnealingLR, AMP, --resume
+│   ├── evaluate.py              # Đánh giá clean/dark/bright/shadow, TTA, xuất metrics/CSV/PNG
+│   ├── prediction.py            # Dự đoán Softmax/TTA, clip bounding box, FaceSmoother EMA
+│   ├── inference.py             # Demo CLI OpenCV + MediaPipe (có fallback full-range)
+│   ├── api_server.py            # HTTP JSON API (CORS localhost, giới hạn 8 MiB, LRU cache)
+│   ├── benchmark.py             # Đo tham số, dung lượng checkpoint & độ trễ GPU (batch 1, FP32)
+│   └── plot_clahe.py            # Xuất hình so sánh RGB / HSV / LAB & histogram kênh V/L
+├── frontend/                    # React 19 + TypeScript + Tailwind v4 + Recharts + Vite 7
+│   ├── .env.example             # Mẫu VITE_API_BASE_URL=http://127.0.0.1:8000
+│   ├── scripts/sync-reports.mjs # Tự động đồng bộ reports/ → frontend/public/reports/
+│   └── src/                     # Pages (Demo, Results, Methods), Adapters, Utils, Tests
+├── reports/                     # Báo cáo thực nghiệm, kiểm toán trùng lặp, benchmark, figures, webcam
+└── tests/                       # 31 bài kiểm thử Python (unit, edge cases, API integration)
+```
+
+Tùy chỉnh cổng API hoặc đường dẫn trọng số bằng cách sao chép `.env.example` → `.env` (hoặc `frontend/.env.example` → `frontend/.env`). Mọi file `.env` cục bộ đã được chặn trong `.gitignore`.
+
+---
+
+## 7. Kiểm thử & Tái lập thực nghiệm
+
+### Chạy toàn bộ kiểm thử tự động & Build kiểm chứng
 ```powershell
-# Kiểm thử Python (31 bài test: API, bảo mật/CORS, xử lý ảnh RGB/HSV/LAB, biên & tích hợp)
+# 31 bài test Python (API, bảo mật/CORS, xử lý ảnh RGB/HSV/LAB, biên & tích hợp)
 .\venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# Kiểm thử Frontend (16 bài test) và build production
+# 16 bài test Frontend (Vitest) & Build production (TypeScript strict + code splitting)
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
----
-
-## 4. Tóm tắt kết quả thực nghiệm đã đo (30 epoch, train từ đầu)
-
-Chi tiết đầy đủ nằm tại `reports/ket_qua_va_thao_luan.html`, `reports/test_sans_cross_split_duplicates.csv`, `reports/duplicate_audit.json` và `reports/benchmark_20261125_233558_256881.csv`.
-
-### 4.1. Đánh giá trên toàn bộ tập Test FER-2013 (`n = 3.589`, Accuracy / Macro-F1 %)
-
-Các biến đổi mô phỏng được áp dụng **trước** tiền xử lý: `dark` (×0,45), `bright` (×1,65 và cắt ở 255), `shadow` (nửa trái ×0,35).
-
-| Cấu hình | `clean` | `dark` | `bright` | `shadow` |
-| :--- | :---: | :---: | :---: | :---: |
-| **CNN Baseline (`rgb`)** (`weights/cnn_baseline`) | 57,12 / 53,91 | 49,74 / 45,34 | **45,53 / 42,56** | 46,92 / 46,33 |
-| **CNN HSV Histogram (`hsv_hist`)** (`weights/cnn_hsv_hist_30ep`) | **58,12 / 55,97** | **58,21 / 56,06** | 42,85 / 39,29 | 48,48 / 46,28 |
-| **CNN LAB CLAHE (`lab_clahe`)** (`weights/cnn_clahe_only_30ep`) | 57,23 / 54,51 | 52,97 / 47,84 | 39,31 / 37,95 | **52,13 / 48,88** |
-| **CNN Full** (`weights/cnn_scratch`) | 41,35 / 33,59 | 40,93 / 30,52 | 35,53 / 30,60 | 37,09 / 31,67 |
-| **ResNet-50 Full** (`weights/resnet50_scratch`) | 42,35 / 34,93 | 42,91 / 35,11 | 34,75 / 27,40 | 26,66 / 24,62 |
-
-- **Sau khi lọc 314 ảnh test trùng nguyên pixel với train/val** (`n = 3.275`):
-  - **CNN HSV Histogram** so với Baseline: `clean` **+1,46** (`52,19%`), `dark` **+9,83** (`52,32%`), `bright` −3,28 (`36,35%`), `shadow` −0,88 (`42,82%`).
-  - **CNN LAB CLAHE** so với Baseline: `clean` −0,42 (`50,31%`), `dark` **+1,45** (`43,94%`), `bright` −4,69 (`34,94%`), `shadow` **+1,26** (`44,96%`).
-- **Tác động TTA trên Validation (`n = 3.589`)**: TTA tăng macro-F1 trên cả 4 điều kiện cho **CNN HSV Histogram** (TB `47,26%` → `48,04%`), **CNN Baseline** (`45,36%` → `46,27%`) và **ResNet-50 Full**; còn trên **CNN LAB CLAHE**, TTA giảm nhẹ ở 3 điều kiện sáng bất lợi (`47,00%` → `46,83%`).
-
-### 4.2. Benchmark độ trễ suy luận GPU (RTX 3050 Laptop GPU, FP32, batch 1, 224×224)
-
-| Kiến trúc | Số tham số | Kích thước `.pth` | Độ trễ (TTA Tắt) | Độ trễ (TTA Bật) |
-| :--- | :---: | :---: | :---: | :---: |
-| **EmotionCNN** | 1.207.015 | 4,629 MiB | 2,592 ms/khuôn mặt | 4,282 ms/khuôn mặt |
-| **ResNet-50** | 24.561.735 | 94,009 MiB | 5,604 ms/khuôn mặt | 11,179 ms/khuôn mặt |
-
----
-
-## 5. Lệnh tái lập huấn luyện, đánh giá, benchmark và demo CLI
-
-### Chuẩn bị dữ liệu (chỉ cần khi huấn luyện hoặc đánh giá lại)
-Đặt bộ ảnh FER-2013 vào `data/train/`, `data/val/` và `data/test/` với 7 thư mục con (`angry`, `disgust`, `fear`, `happy`, `neutral`, `sad`, `surprise`). Nhãn số FER-2013 (`0..6`) được ánh xạ tự động và ưu tiên thư mục tên lớp khi có cả hai bản.
-
-### Huấn luyện 5 cấu hình từ đầu (30 epoch, seed 42, RTX 3050)
+### Huấn luyện lại 5 cấu hình từ đầu (yêu cầu bộ ảnh FER-2013 trong `data/`)
 ```powershell
-# 1. CNN Baseline (RGB gốc, augmentation cơ bản)
+# 1. CNN Baseline (RGB gốc, basic aug)
 .\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --no_clahe --augmentation basic --weights_dir weights/cnn_baseline
 
-# 2. CNN HSV Histogram (cân bằng Histogram toàn cục kênh V, augmentation cơ bản)
+# 2. CNN HSV Histogram (Histogram toàn cục kênh V, basic aug)
 .\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --augmentation basic --preprocess_mode hsv_hist --weights_dir weights/cnn_hsv_hist_30ep
 
-# 3. CNN LAB CLAHE (CLAHE cục bộ kênh L, augmentation cơ bản)
+# 3. CNN LAB CLAHE (CLAHE cục bộ kênh L, basic aug)
 .\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --augmentation basic --weights_dir weights/cnn_clahe_only_30ep
 
-# 4. CNN Full (LAB CLAHE + augmentation ánh sáng)
+# 4. CNN Full (LAB CLAHE + lighting aug)
 .\venv\Scripts\python.exe -u -m src.train --model cnn --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --weights_dir weights/cnn_scratch
 
-# 5. ResNet-50 Full (LAB CLAHE + augmentation ánh sáng)
+# 5. ResNet-50 Full (LAB CLAHE + lighting aug)
 .\venv\Scripts\python.exe -u -m src.train --model resnet50 --data_dir data --epochs 30 --batch_size 16 --lr 1e-3 --device cuda --num_workers 2 --weights_dir weights/resnet50_scratch
 ```
-*(Nếu lượt train bị gián đoạn, thêm `--resume weights/<ten_thu_muc>/training_checkpoint.pth` để tiếp tục.)*
+*(Nếu bị ngắt giữa chừng, thêm `--resume weights/<thu_muc>/training_checkpoint.pth` để tiếp tục.)*
 
-### Đánh giá 4 điều kiện ánh sáng, Benchmark & Vẽ Histogram RGB / HSV / LAB
+### Đánh giá 4 điều kiện sáng, Benchmark GPU, Vẽ hình so sánh & Demo OpenCV CLI
 ```powershell
-# Đánh giá trên tập test (ví dụ CNN HSV Histogram)
+# Đánh giá 4 điều kiện chiếu sáng trên tập test
 .\venv\Scripts\python.exe -m src.evaluate --model cnn --weights weights/cnn_hsv_hist_30ep/best_emotion_model.pth --split test --device cuda --conditions clean dark bright shadow --output reports/test_cnn_hsv_hist_30ep
 
-# Benchmark độ trễ phân loại trên GPU
+# Benchmark GPU (FP32, batch 1, 224x224)
 .\venv\Scripts\python.exe -m src.benchmark
 
-# Vẽ minh họa ảnh & so sánh 5 chế độ xử lý ảnh (RGB / RGB Hist / HSV Hist / HSV CLAHE / LAB CLAHE)
+# Xuất hình so sánh 5 chế độ xử lý ảnh RGB / HSV / LAB
 .\venv\Scripts\python.exe -m src.plot_clahe --image data/test/happy/32307.png --compare_spaces
-```
 
-### Demo trực tiếp bằng cửa sổ OpenCV (không cần Frontend)
-```powershell
+# Chạy cửa sổ OpenCV trực tiếp không cần Frontend
 .\venv\Scripts\python.exe -m src.inference --source 0 --weights weights/cnn_clahe_only_30ep/best_emotion_model.pth --emotion_threshold 0.45 --smoothing_alpha 0.4
 ```
+
+---
+
+## 8. Giới hạn & Phạm vi kết luận
+
+- **Ánh sáng mô phỏng vs. ánh sáng thực:** Các chỉ số định lượng `dark`, `bright`, `shadow` phản ánh độ bền trên biến đổi tổng hợp của ảnh FER-2013, không thay thế hoàn toàn phép đo trong môi trường phòng thực tế.
+- **Khoảng cách miền dữ liệu (Domain Gap):** Ảnh FER-2013 là ảnh mức xám `48×48` đã cắt sẵn khuôn mặt, trong khi ảnh webcam là ảnh màu độ phân giải cao phụ thuộc góc nhìn và bộ phát hiện mặt MediaPipe.
+- **Tái lập thống kê:** Mỗi cấu hình được huấn luyện 1 lượt với `seed=42`; chưa đo độ lệch chuẩn qua nhiều seed độc lập. Các lớp mất cân bằng mạnh (như `Fear` và `Disgust`) vẫn còn tỷ lệ nhầm lẫn cao hơn `Happy`/`Surprise`.
