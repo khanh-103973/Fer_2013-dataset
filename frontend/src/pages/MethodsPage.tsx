@@ -1,5 +1,6 @@
 import { BookOpen, Cpu, SunMedium } from "lucide-react";
 import { PipelineDiagram } from "../components/methods/PipelineDiagram";
+import { PreprocessingGallery } from "../components/methods/PreprocessingGallery";
 
 const METHOD_SECTIONS = [
   {
@@ -89,7 +90,9 @@ export function MethodsPage() {
         })}
       </div>
 
-      {/* Preprocessing stage reference table (since no real processed before/after images are stored in repo) */}
+      <PreprocessingGallery />
+
+      {/* Preprocessing stage reference table */}
       <section className="rounded-xl border border-[#253349] bg-[#111C2E] p-5 space-y-3">
         <h2 className="text-base font-semibold text-[#F1F5F9]">
           Tham số biến đổi ánh sáng mô phỏng trong{" "}

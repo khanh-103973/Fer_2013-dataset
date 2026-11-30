@@ -11,8 +11,8 @@ import {
 const PIPELINE_STEPS = [
   {
     step: "01",
-    title: "Webcam hoặc video",
-    detail: "Đọc từng khung hình đầu vào theo thời gian thực hoặc từ tệp video.",
+    title: "Webcam, video hoặc ảnh tĩnh",
+    detail: "Đọc từng khung hình đầu vào từ webcam, tệp video cục bộ hoặc ảnh tĩnh JPG/PNG.",
     icon: Camera,
   },
   {
@@ -24,7 +24,7 @@ const PIPELINE_STEPS = [
   {
     step: "03",
     title: "Tiền xử lý theo checkpoint",
-    detail: "Chuyển xám (nếu cấu hình), Dynamic Gamma và CLAHE trên kênh L (LAB), resize & chuẩn hóa.",
+    detail: "Chuyển xám (nếu cấu hình), Dynamic Gamma và cân bằng sáng (LAB CLAHE / HSV Histogram / RGB), resize & chuẩn hóa.",
     icon: Sliders,
   },
   {

@@ -65,6 +65,22 @@ if (existsSync(sourceReportsDir)) {
   }
 }
 
+const sourceFiguresDir = path.join(sourceReportsDir, "figures");
+const targetFiguresDir = path.join(targetReportsDir, "figures");
+let syncedFiguresCount = 0;
+if (existsSync(sourceFiguresDir)) {
+  mkdirSync(targetFiguresDir, { recursive: true });
+  for (const item of readdirSync(sourceFiguresDir, { withFileTypes: true })) {
+    if (item.isFile() && /\.(png|jpg|jpeg|webp)$/i.test(item.name)) {
+      copyFileSync(
+        path.join(sourceFiguresDir, item.name),
+        path.join(targetFiguresDir, item.name)
+      );
+      syncedFiguresCount += 1;
+    }
+  }
+}
+
 writeFileSync(
   path.join(targetReportsDir, "manifest.json"),
   JSON.stringify(manifest, null, 2) + "\n",
@@ -72,5 +88,5 @@ writeFileSync(
 );
 
 console.log(
-  `[sync-reports] Synced ${manifest.reports.length} report(s) from ${sourceReportsDir} -> ${targetReportsDir}`
+  `[sync-reports] Synced ${manifest.reports.length} report(s) and ${syncedFiguresCount} figure(s) from ${sourceReportsDir} -> ${targetReportsDir}`
 );
